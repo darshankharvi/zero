@@ -20,6 +20,16 @@ public:
     bool is_closed() const override { return state_ == State::CLOSED; } 
     bool is_dns() const override { return dst_port_ == htons(53); }
 
+    // NativeVpnConnection implementations
+    void complete_setup(zero::core::ConnectionSetupResult result, int upstream_fd, int resolved_uid) override;
+    int get_protocol() const override;
+    uint32_t get_src_ip_v4() const override;
+    uint32_t get_dst_ip_v4() const override;
+    void get_src_ip_v6(in6_addr& out) const override;
+    void get_dst_ip_v6(in6_addr& out) const override;
+    uint16_t get_src_port() const override;
+    uint16_t get_dst_port() const override;
+
 private:
     void read_upstream();
     void send_back_to_tun(const uint8_t* data, size_t len);

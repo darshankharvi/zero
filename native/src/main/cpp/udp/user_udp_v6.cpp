@@ -67,13 +67,13 @@ void UdpProxyConnectionV6::complete_setup(zero::core::ConnectionSetupResult resu
     }
 }
 
-int UdpProxyConnectionV6::get_protocol() const override { return IPPROTO_UDP; }
+int UdpProxyConnectionV6::get_protocol() const { return IPPROTO_UDP; }
 uint32_t UdpProxyConnectionV6::get_src_ip_v4() const { return 0; } // Not applicable for IPv6
 uint32_t UdpProxyConnectionV6::get_dst_ip_v4() const { return 0; } // Not applicable for IPv6
-void UdpProxyConnectionV6::get_src_ip_v6(in6_addr& out) const override { out = src_ip_; }
-void UdpProxyConnectionV6::get_dst_ip_v6(in6_addr& out) const override { out = dst_ip_; }
-uint16_t UdpProxyConnectionV6::get_src_port() const override { return src_port_; }
-uint16_t UdpProxyConnectionV6::get_dst_port() const override { return dst_port_; }
+void UdpProxyConnectionV6::get_src_ip_v6(in6_addr& out) const { out = src_ip_; }
+void UdpProxyConnectionV6::get_dst_ip_v6(in6_addr& out) const { out = dst_ip_; }
+uint16_t UdpProxyConnectionV6::get_src_port() const { return src_port_; }
+uint16_t UdpProxyConnectionV6::get_dst_port() const { return dst_port_; }
 
 void UdpProxyConnectionV6::on_tun_packet(const uint8_t* payload, size_t len) {
     last_activity_ = get_now_ms_local();

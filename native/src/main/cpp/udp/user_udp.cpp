@@ -106,11 +106,6 @@ public:
     uint16_t get_src_port() const override { return src_port_; }
     uint16_t get_dst_port() const override { return dst_port_; }
 
-    ~UdpProxyConnection() {
-        zero::core::EpollLoop::instance()->decrement_connections();
-        close_connection();
-    }
-
     void on_tun_packet(const uint8_t* payload, size_t len) override {
         last_activity_ = get_now_ms();
         bytes_sent_ += len;

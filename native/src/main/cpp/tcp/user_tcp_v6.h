@@ -24,6 +24,16 @@ public:
     
     void check_timeouts() override;
 
+    // NativeVpnConnection implementations
+    void complete_setup(zero::core::ConnectionSetupResult result, int upstream_fd, int resolved_uid) override;
+    int get_protocol() const override;
+    uint32_t get_src_ip_v4() const override;
+    uint32_t get_dst_ip_v4() const override;
+    void get_src_ip_v6(in6_addr& out) const override;
+    void get_dst_ip_v6(in6_addr& out) const override;
+    uint16_t get_src_port() const override;
+    uint16_t get_dst_port() const override;
+
 private:
     void connect_upstream();
     void write_upstream(const uint8_t* data, size_t len);
@@ -72,6 +82,9 @@ private:
     
     uint8_t snd_wscale_ = 0;
     uint8_t rcv_wscale_ = 0;
+    
+    uint16_t peer_window_;
+    bool analysis_complete_;
 };
 
 class TcpConnectionManagerV6 {
