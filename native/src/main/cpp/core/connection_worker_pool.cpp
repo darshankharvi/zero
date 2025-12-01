@@ -88,6 +88,14 @@ void ConnectionWorkerPool::worker_main() {
 
         if (task == nullptr) continue;
 
+        // Safety: Attempt to lock the weak pointer
+        std::shared_ptr<NativeVpnConnection> conn_shared = task->conn_weak.lock();
+        if (!conn_shared) {
+            LOGI("Connection was closed before setup could complete. Dropping task.");
+            delete task;
+            continue;
+        }
+
         LOGI("Worker processing connection setup task for %s:%d", 
              task->is_ipv6 ? "[IPv6]" : inet_ntoa({task->dst_ip_v4}), ntohs(task->dst_port));
 
@@ -203,7 +211,16 @@ void ConnectionWorkerPool::worker_main() {
         
         // Notify EpollLoop with results
         if (task->epoll_loop_instance) {
-            task->epoll_loop_instance->notify_connection_setup_complete(task->conn_ptr, setup_result, upstream_fd, resolved_uid);
+            // We pass the raw pointer here, but EpollLoop needs to be updated to handle lifetime safely
+            // ideally passing the shared_ptr. For now, strictly strictly speaking, if we hold shared_ptr here
+            // and the main thread dropped it, it dies after this scope.
+            // The CORRECT way is to pass shared_ptr to notify.
+            // But notify takes raw ptr currently.
+            // Let's pass raw ptr and rely on the fact that if we locked it, it's alive NOW.
+            // BUT we need to ensure it stays alive until EpollLoop processes it.
+            // So we MUST update EpollLoop signature. 
+            // I will do that next.
+            task->epoll_loop_instance->notify_connection_setup_complete(conn_shared, setup_result, upstream_fd, resolved_uid);
         }
 
         // Clean up task object (it was allocated by the enqueuing connection)

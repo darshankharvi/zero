@@ -83,8 +83,12 @@ private:
     uint8_t snd_wscale_ = 0;
     uint8_t rcv_wscale_ = 0;
     
-    uint16_t peer_window_;
+    uint32_t peer_window_;
     bool analysis_complete_;
+    
+    uint16_t peer_mss_ = 1350;
+    uint32_t last_ack_num_ = 0;
+    int dup_acks_ = 0;
 };
 
 class TcpConnectionManagerV6 {
@@ -111,7 +115,7 @@ private:
         bool operator<(const KeyV6& other) const;
     };
 
-    std::map<KeyV6, TcpConnection*> connections_;
+    std::map<KeyV6, std::shared_ptr<TcpConnection>> connections_;
     std::mutex mutex_;
     TunWriteCallback tun_write_cb_;
 };

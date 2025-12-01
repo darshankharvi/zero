@@ -10,6 +10,8 @@
 #include <cstdint> // For uint8_t etc.
 #include <arpa/inet.h> // For in6_addr
 
+#include <memory> // For shared_ptr, weak_ptr, enable_shared_from_this
+
 namespace zero {
 namespace core {
 
@@ -32,7 +34,7 @@ enum class ConnectionSetupResult {
 };
 
 // Base class for connection objects that need asynchronous setup
-class NativeVpnConnection {
+class NativeVpnConnection : public std::enable_shared_from_this<NativeVpnConnection> {
 public:
     virtual ~NativeVpnConnection() = default;
     virtual void complete_setup(ConnectionSetupResult result, int upstream_fd, int resolved_uid) = 0;
@@ -47,7 +49,7 @@ public:
 
 // Task object for connection setup
 struct ConnectionSetupTask {
-    NativeVpnConnection* conn_ptr; // Pointer to the connection object
+    std::weak_ptr<NativeVpnConnection> conn_weak; // Weak pointer for safety
     EpollLoop* epoll_loop_instance; // Pointer to EpollLoop to notify on completion
     
     // Data required for JNI calls and policy check

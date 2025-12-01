@@ -1,11 +1,13 @@
+import com.android.build.gradle.tasks.ExternalNativeBuildTask
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
 }
 
 android {
-    namespace = "com.zero.native"
-    compileSdk = 34
+    namespace = "com.zero.nativelib"
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 29
@@ -15,6 +17,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
+                arguments += "-DANDROID_STL=c++_shared"
             }
         }
     }
@@ -44,9 +47,14 @@ android {
 }
 
 dependencies {
+    implementation(project(":analysis"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+}
+
+tasks.withType<ExternalNativeBuildTask> {
+    dependsOn(project(":analysis").tasks.named("cargoBuild"))
 }

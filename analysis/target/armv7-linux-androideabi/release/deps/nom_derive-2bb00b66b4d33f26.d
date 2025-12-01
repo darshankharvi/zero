@@ -1,0 +1,10 @@
+C:\Users\Darshan kharvi\AndroidStudioProjects\Zero\analysis\target\armv7-linux-androideabi\release\deps\nom_derive-2bb00b66b4d33f26.d: C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\lib.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\docs.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\helpers.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\traits.rs
+
+C:\Users\Darshan kharvi\AndroidStudioProjects\Zero\analysis\target\armv7-linux-androideabi\release\deps\libnom_derive-2bb00b66b4d33f26.rlib: C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\lib.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\docs.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\helpers.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\traits.rs
+
+C:\Users\Darshan kharvi\AndroidStudioProjects\Zero\analysis\target\armv7-linux-androideabi\release\deps\libnom_derive-2bb00b66b4d33f26.rmeta: C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\lib.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\docs.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\helpers.rs C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\traits.rs
+
+C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\lib.rs:
+C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\docs.rs:
+C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\helpers.rs:
+C:\Users\Darshan\ kharvi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\nom-derive-0.10.1\src\traits.rs:

@@ -1,0 +1,3 @@
+ninja: Entering directory `C:\Users\Darshan kharvi\AndroidStudioProjects\Zero\native\.cxx\Debug\345x6e4o\arm64-v8a'
+[1/2] Building CXX object CMakeFiles/zero.dir/tcp/user_tcp_v6.cpp.o
+[2/2] Linking CXX shared library "C:\Users\Darshan kharvi\AndroidStudioProjects\Zero\native\build\intermediates\cxx\Debug\345x6e4o\obj\arm64-v8a\libzero.so"

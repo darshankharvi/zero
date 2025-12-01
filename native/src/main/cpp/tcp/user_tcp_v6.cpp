@@ -53,7 +53,7 @@ uint16_t checksum_v6(const void* data, int len) {
 }
 
 TcpProxyConnectionV6::TcpProxyConnectionV6(const struct in6_addr& src_ip, uint16_t src_port, const struct in6_addr& dst_ip, uint16_t dst_port)
-    : src_ip_(src_ip), src_port_(src_port), dst_ip_(dst_ip), dst_port_(dst_port), pending_upstream_buffer_(16 * 1024), state_(State::PENDING_SETUP) {
+    : src_ip_(src_ip), src_port_(src_port), dst_ip_(dst_ip), dst_port_(dst_port), pending_upstream_buffer_(64 * 1024), state_(State::PENDING_SETUP) {
     my_seq_ = 1000;
     client_seq_ = 0;
     last_activity_ = get_now_ms();
@@ -61,12 +61,15 @@ TcpProxyConnectionV6::TcpProxyConnectionV6(const struct in6_addr& src_ip, uint16
     rttvar_ = 0;
     rto_ms_ = 1000; // Conservative start
     peer_window_ = 65535;
-    analysis_complete_ = false; // Add analysis_complete_
+    analysis_complete_ = false; 
     bytes_sent_ = 0;
     bytes_received_ = 0;
-    rcv_wscale_ = 5;
+    rcv_wscale_ = 6; // 64KB Buffer -> ~ Shift 6
     snd_wscale_ = 0;
-    uid_ = -1; // Initialize uid_
+    peer_mss_ = 1350;
+    last_ack_num_ = 0;
+    dup_acks_ = 0;
+    uid_ = -1; 
     zero::core::EpollLoop::instance()->increment_connections();
 }
 
@@ -139,13 +142,34 @@ bool TcpProxyConnectionV6::on_tun_packet(const uint8_t* ip_header, int ip_len, c
     uint32_t ack_num = ntohl(tcp->ack_seq);
     uint32_t seq_num = ntohl(tcp->seq);
 
+    uint32_t raw_window = ntohs(tcp->window);
+    peer_window_ = (raw_window << snd_wscale_);
+
     if (tcp->ack) {
+        uint64_t now = get_now_ms();
+        
+        // Fast Retransmit
+        if (ack_num == last_ack_num_) {
+            dup_acks_++;
+            if (dup_acks_ == 3) {
+                if (!unacked_queue_.empty()) {
+                    SentSegment& seg = unacked_queue_.front();
+                    send_raw_tcp_packet(seg.flags, seg.seq, client_seq_, seg.data.data(), seg.data.size());
+                    seg.retries++;
+                }
+            }
+        } else {
+            dup_acks_ = 0;
+            last_ack_num_ = ack_num;
+        }
+
         while (!unacked_queue_.empty()) {
             SentSegment& seg = unacked_queue_.front();
             uint32_t seg_end = seg.seq + seg.len;
             if (static_cast<int32_t>(ack_num - seg_end) >= 0) {
+                if (seg.retries == 0) update_rtt(now - seg.tx_time);
                 unacked_queue_.pop_front();
-                rto_ms_ = 200; 
+                // rto_ms_ = 200; // Removed aggressive reset
             } else {
                 break;
             }
@@ -164,11 +188,26 @@ bool TcpProxyConnectionV6::on_tun_packet(const uint8_t* ip_header, int ip_len, c
             uint8_t len = options[i + 1];
             if (len < 2) { i++; continue; }
 
+            if (kind == 2 && len == 4 && i + 2 < options_len) { // MSS
+                uint16_t mss_val = (options[i + 2] << 8) | options[i + 3];
+                if (mss_val > 0) peer_mss_ = mss_val;
+            }
+
             if (kind == 3 && len == 3 && i + 2 < options_len) {
                 snd_wscale_ = options[i + 2];
                 if (snd_wscale_ > 14) snd_wscale_ = 14;
             }
             i += len;
+        }
+        
+        // DoH Check (IPv6)
+        if (dst_port_ == 443) {
+             if (zero::core::PolicyManager::instance()->is_doh_server(dst_ip_)) {
+                 if (zero::core::PolicyManager::instance()->get_doh_handling() == zero::core::DoHHandling::BLOCK) {
+                    close_connection();
+                    return true;
+                 }
+             }
         }
 
         if (state_ == State::CLOSED) {
@@ -282,7 +321,7 @@ void TcpProxyConnectionV6::update_rtt(uint64_t measured_rtt) {
 
 void TcpProxyConnectionV6::connect_upstream() {
     auto task = new zero::core::ConnectionSetupTask();
-    task->conn_ptr = this;
+    task->conn_weak = weak_from_this();
     task->epoll_loop_instance = zero::core::EpollLoop::instance();
     task->protocol = IPPROTO_TCP;
     task->is_ipv6 = true;
@@ -325,10 +364,14 @@ void TcpProxyConnectionV6::flush_upstream_buffer() {
 }
 
 void TcpProxyConnectionV6::read_upstream() {
-    uint8_t buf[4096];
-    int max_reads = 10;
+    // Enterprise Optimization: Use thread_local buffer to avoid large stack allocation (64KB)
+    static thread_local std::vector<uint8_t> buf_vec(65536);
+    uint8_t* buf = buf_vec.data();
+    size_t buf_size = buf_vec.size();
+
+    int max_reads = 5;
     while (max_reads-- > 0) {
-        ssize_t n = read(upstream_fd_, buf, sizeof(buf));
+        ssize_t n = read(upstream_fd_, buf, buf_size);
         if (n > 0) {
             send_data_to_tun(buf, n);
         } else {
@@ -350,7 +393,17 @@ void TcpProxyConnectionV6::send_syn_ack() {
 void TcpProxyConnectionV6::send_ack() { send_tcp_packet(TH_ACK, nullptr, 0); }
 void TcpProxyConnectionV6::send_data_to_tun(const uint8_t* data, size_t len) {
     bytes_received_ += len;
-    send_tcp_packet(TH_ACK | TH_PUSH, data, len);
+    const size_t MSS = peer_mss_ > 0 ? peer_mss_ : 1220; // IPv6 Min MSS is 1220 usually
+    size_t sent = 0;
+    if (len == 0) {
+         send_tcp_packet(TH_ACK | TH_PUSH, nullptr, 0);
+         return;
+    }
+    while (sent < len) {
+        size_t chunk = std::min(len - sent, MSS);
+        send_tcp_packet(TH_ACK | TH_PUSH, data + sent, chunk);
+        sent += chunk;
+    }
 }
 
 void TcpProxyConnectionV6::send_tcp_packet(uint8_t flags, const uint8_t* payload, size_t payload_len) {
@@ -483,16 +536,10 @@ TcpConnection* TcpConnectionManagerV6::create_connection(const struct in6_addr& 
         
         if (found) {
             LOGI("Evicting oldest TCPv6 connection.");
-            auto it = connections_.find(oldest_key);
-            if (it != connections_.end()) {
-                TcpConnection* conn = it->second;
-                connections_.erase(it);
-                zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-            }
+            connections_.erase(oldest_key);
         }
     }
     
-    // Normalize key
     KeyV6 key;
     int cmp = memcmp(&src_ip, &dst_ip, sizeof(src_ip));
     if (cmp < 0 || (cmp == 0 && src_port < dst_port)) {
@@ -502,12 +549,12 @@ TcpConnection* TcpConnectionManagerV6::create_connection(const struct in6_addr& 
     }
     
     auto it = connections_.find(key);
-    if (it != connections_.end()) return it->second;
+    if (it != connections_.end()) return it->second.get();
 
-    auto conn = new TcpProxyConnectionV6(src_ip, src_port, dst_ip, dst_port);
+    auto conn = std::make_shared<TcpProxyConnectionV6>(src_ip, src_port, dst_ip, dst_port);
     conn->set_tun_write_callback(tun_write_cb_);
     connections_[key] = conn;
-    return conn;
+    return conn.get();
 }
 
 TcpConnection* TcpConnectionManagerV6::get_connection(const struct in6_addr& src_ip, uint16_t src_port, const struct in6_addr& dst_ip, uint16_t dst_port) {
@@ -522,7 +569,7 @@ TcpConnection* TcpConnectionManagerV6::get_connection(const struct in6_addr& src
     }
 
     auto it = connections_.find(key);
-    return (it != connections_.end()) ? it->second : nullptr;
+    return (it != connections_.end()) ? it->second.get() : nullptr;
 }
 
 void TcpConnectionManagerV6::remove_connection(const struct in6_addr& src_ip, uint16_t src_port, const struct in6_addr& dst_ip, uint16_t dst_port) {
@@ -536,12 +583,7 @@ void TcpConnectionManagerV6::remove_connection(const struct in6_addr& src_ip, ui
         key = {dst_ip, dst_port, src_ip, src_port};
     }
 
-    auto it = connections_.find(key);
-    if (it != connections_.end()) {
-        TcpConnection* conn = it->second;
-        connections_.erase(it);
-        zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-    }
+    connections_.erase(key);
 }
 
 void TcpConnectionManagerV6::cleanup_closed_connections() {
@@ -553,11 +595,7 @@ void TcpConnectionManagerV6::cleanup_closed_connections() {
         it->second->check_timeouts();
 
         if (it->second->is_closed() || (now - it->second->last_activity() > timeout)) {
-             TcpConnection* conn = it->second;
              it = connections_.erase(it);
-             zero::core::GarbageCollector::instance()->schedule_delete([conn]() {
-                delete conn;
-             });
         } else {
             ++it;
         }
@@ -565,23 +603,14 @@ void TcpConnectionManagerV6::cleanup_closed_connections() {
 }
 
 void TcpConnectionManagerV6::reset_all_connections() {
-    std::vector<TcpConnection*> conns_to_reset;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& pair : connections_) {
-            conns_to_reset.push_back(pair.second);
-        }
-        connections_.clear();
-    }
+    std::lock_guard<std::mutex> lock(mutex_);
 
-    LOGI("Resetting all TCPv6 connections. Count: %zu", conns_to_reset.size());
+    LOGI("Resetting all TCPv6 connections. Count: %zu", connections_.size());
     
-    for (auto* conn : conns_to_reset) {
-        conn->reset_connection();
-        zero::core::GarbageCollector::instance()->schedule_delete([conn]() {
-            delete conn;
-        });
+    for (auto& pair : connections_) {
+        pair.second->reset_connection();
     }
+    connections_.clear();
 }
 
 }

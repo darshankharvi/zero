@@ -26,6 +26,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
         jni/native_interface.cpp
         tun/tun_io.cpp
         core/epoll_loop.cpp
+        core/socket_bridge.cpp
         core/nat_table.cpp
         core/connection_entry.cpp
         core/socket_bridge.cpp

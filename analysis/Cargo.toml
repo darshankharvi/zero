@@ -1,0 +1,18 @@
+[package]
+name = "zero_analysis"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+jni = "0.21"
+tls-parser = "0.12"
+nom = "7"
+libc = "0.2"
+hkdf = "0.12"
+sha2 = "0.10"
+aes-gcm = "0.10"
+hex = "0.4"
+bytes = "1.0"

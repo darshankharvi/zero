@@ -20,7 +20,7 @@ using EventHandler = std::function<void(uint32_t events)>;
 
 // Structure to hold results from worker pool to be processed by EpollLoop
 struct ConnectionCompletionEvent {
-    NativeVpnConnection* conn_ptr;
+    std::shared_ptr<NativeVpnConnection> conn_ptr;
     ConnectionSetupResult result;
     int upstream_fd;
     int resolved_uid;
@@ -47,7 +47,7 @@ public:
     int get_active_connections() const;
 
     // Method to be called by worker threads to notify EpollLoop
-    void notify_connection_setup_complete(NativeVpnConnection* conn, ConnectionSetupResult result, int upstream_fd, int resolved_uid);
+    void notify_connection_setup_complete(std::shared_ptr<NativeVpnConnection> conn, ConnectionSetupResult result, int upstream_fd, int resolved_uid);
 
     // Getter for the connection worker pool
     ConnectionWorkerPool* get_connection_worker_pool() { return connection_worker_pool_.get(); }

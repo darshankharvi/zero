@@ -14,6 +14,8 @@ public:
     UdpProxyConnectionV6(const struct in6_addr& src_ip, uint16_t src_port, const struct in6_addr& dst_ip, uint16_t dst_port);
     ~UdpProxyConnectionV6();
 
+    void start_setup() override;
+
     void on_tun_packet(const uint8_t* payload, size_t len) override;
     void close_connection() override;
     uint64_t last_activity() const override { return last_activity_; } 
@@ -86,7 +88,7 @@ private:
         }
     };
 
-    std::unordered_map<KeyV6, UdpConnection*, KeyV6Hash> connections_;
+    std::unordered_map<KeyV6, std::shared_ptr<UdpConnection>, KeyV6Hash> connections_;
     std::mutex mutex_;
     TunWriteCallback tun_write_cb_;
 };

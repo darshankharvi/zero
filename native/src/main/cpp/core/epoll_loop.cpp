@@ -1,4 +1,5 @@
 #include "epoll_loop.h"
+#include "socket_bridge.h"
 #include "../tun/tun_io.h"
 #include "../tcp/user_tcp.h"
 #include "../tcp/user_tcp_v6.h"
@@ -32,8 +33,6 @@ static uint64_t get_loop_now_ms() {
 
 namespace zero {
 namespace core {
-
-void process_packet(const uint8_t* buffer, int length);
 
 static EpollLoop* g_instance = nullptr;
 
@@ -294,7 +293,7 @@ void EpollLoop::run() {
         }
 
         GarbageCollector::instance()->cleanup();
-        process_connection_completion_events();
+        // process_connection_completion_events(); // Removed unconditional call
     }
     
     LOGI("Epoll Loop Stopped");
@@ -304,7 +303,7 @@ void EpollLoop::stop() {
     running_ = false;
 }
 
-void EpollLoop::notify_connection_setup_complete(NativeVpnConnection* conn, ConnectionSetupResult result, int upstream_fd, int resolved_uid) {
+void EpollLoop::notify_connection_setup_complete(std::shared_ptr<NativeVpnConnection> conn, ConnectionSetupResult result, int upstream_fd, int resolved_uid) {
     std::lock_guard<std::mutex> lock(completion_events_mutex_);
     completion_events_.push({conn, result, upstream_fd, resolved_uid});
     
@@ -320,7 +319,10 @@ void EpollLoop::process_connection_completion_events() {
     uint64_t one;
     ssize_t res = read(completion_event_fd_, &one, sizeof(one)); // Clear the eventfd counter
     if (res != sizeof(one)) {
-        LOGE("Failed to read from completion_event_fd_: %s", strerror(errno));
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            LOGE("Failed to read from completion_event_fd_: %s", strerror(errno));
+        }
+        // If EAGAIN, it just means there was nothing to read (spurious wakeup or handled elsewhere), which is fine.
     }
 
     std::queue<ConnectionCompletionEvent> local_events;

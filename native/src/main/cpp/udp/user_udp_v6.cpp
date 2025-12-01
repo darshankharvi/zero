@@ -14,12 +14,16 @@
 #include <cerrno>
 #include <ctime>
 
+#include "../analysis/detection_bridge.h"
+
 #define LOG_TAG "ZeroUserUdpV6"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace zero {
 namespace udp {
+
+constexpr int MAX_PACKETS_TO_INSPECT = 5;
 
 extern uint64_t get_now_ms(); // Helper from user_udp.cpp or user_tcp.cpp if available, or redefine
 
@@ -39,6 +43,20 @@ UdpProxyConnectionV6::UdpProxyConnectionV6(const struct in6_addr& src_ip, uint16
     uid_ = -1; // Initialize uid_
     
     zero::core::EpollLoop::instance()->increment_connections();
+}
+
+void UdpProxyConnectionV6::start_setup() {
+    auto task = new zero::core::ConnectionSetupTask();
+    task->conn_weak = weak_from_this();
+    task->epoll_loop_instance = zero::core::EpollLoop::instance();
+    task->protocol = IPPROTO_UDP;
+    task->is_ipv6 = true;
+    task->src_ip_v6 = src_ip_;
+    task->dst_ip_v6 = dst_ip_;
+    task->src_port = src_port_;
+    task->dst_port = dst_port_;
+
+    zero::core::EpollLoop::instance()->get_connection_worker_pool()->enqueue(task);
 }
 
 UdpProxyConnectionV6::~UdpProxyConnectionV6() {
@@ -86,6 +104,68 @@ void UdpProxyConnectionV6::on_tun_packet(const uint8_t* payload, size_t len) {
     LOGI("UDP Packet [IPv6]: Src=%s:%d Dst=%s:%d Len=%zu FD=%d", src_str, ntohs(src_port_), dst_str, ntohs(dst_port_), len, upstream_fd_);
     
     if (upstream_fd_ == -1) return;
+
+    // OPTIMIZATION: Only inspect the first few packets (Handshake/DNS)
+    if (packets_processed_ < MAX_PACKETS_TO_INSPECT) {
+        // QUIC / HTTP3 Inspection
+        std::vector<uint8_t> data_vec(payload, payload + len); 
+        std::string quic_sni = zero::analysis::DetectionBridge::extract_quic_sni(data_vec);
+        if (!quic_sni.empty()) {
+                LOGI("QUIC Hello [IPv6]: %s", quic_sni.c_str());
+                // We pass 0 as IP for V6 logic currently as check_flow signature is IPv4 based for IP arg
+                // ideally we update check_flow to handle V6, but for now we pass domain which is key.
+                auto action = zero::core::PolicyManager::instance()->check_flow(uid_, quic_sni, 0, dst_port_);
+                if (action == zero::core::Action::BLOCK) {
+                    LOGE("Blocking QUIC flow to %s", quic_sni.c_str());
+                    return;
+                }
+        }
+        
+        // Deep Packet Inspection (DNS)
+        if (dst_port_ == 53 && len > 12) { // UDP Port 53 = DNS
+            uint16_t q_count = (payload[4] << 8) | payload[5];
+            
+            if (q_count == 1) {
+                // Parse Query Section to extract QNAME
+                int offset = 12;
+                std::string domain_name;
+                
+                while (offset < len) {
+                    uint8_t len_label = payload[offset++];
+                    if (len_label == 0) break;
+                    if ((len_label & 0xC0) == 0xC0) { offset++; break; }
+                    
+                    if (!domain_name.empty()) domain_name += ".";
+                    if (offset + len_label > len) break;
+                    
+                    domain_name.append((char*)&payload[offset], len_label);
+                    offset += len_label;
+                }
+                
+                if (!domain_name.empty()) {
+                    LOGI("DNS Query [IPv6]: %s", domain_name.c_str());
+                    auto action = zero::core::PolicyManager::instance()->check_flow(uid_, domain_name, 0, dst_port_);
+                    if (action == zero::core::Action::BLOCK) {
+                        LOGE("Blocking DNS query for: %s", domain_name.c_str());
+                        
+                        std::vector<uint8_t> dns_resp(payload, payload + len);
+                        if (len >= 4) {
+                            dns_resp[2] |= 0x80; // QR bit
+                            dns_resp[3] |= 0x80; // RA bit
+                            dns_resp[3] = (dns_resp[3] & 0xF0) | 0x03; // RCODE=3
+                            
+                            send_back_to_tun(dns_resp.data(), dns_resp.size());
+                        }
+                        char dst_ip_str[INET6_ADDRSTRLEN];
+                        inet_ntop(AF_INET6, &dst_ip_, dst_ip_str, INET6_ADDRSTRLEN);
+                        zero::jni::log_connection((long)time(nullptr) * 1000, uid_, dst_ip_str, "DNS", 53, bytes_sent_, bytes_received_, true);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     send(upstream_fd_, payload, len, 0);
 }
 
@@ -125,33 +205,33 @@ void UdpProxyConnectionV6::read_upstream() {
     }
 }
 
-    void UdpProxyConnectionV6::send_back_to_tun(const uint8_t* data, size_t len) {
-        bytes_received_ += len;
-        if (!tun_write_cb_) return;
+void UdpProxyConnectionV6::send_back_to_tun(const uint8_t* data, size_t len) {
+    bytes_received_ += len;
+    if (!tun_write_cb_) return;
 
-        size_t total_len = sizeof(struct ip6_hdr) + sizeof(struct udphdr) + len;
-        if (total_len > 2048) return;
-        uint8_t packet[2048];
+    size_t total_len = sizeof(struct ip6_hdr) + sizeof(struct udphdr) + len;
+    if (total_len > 2048) return;
+    uint8_t packet[2048];
 
-        struct ip6_hdr* ip = reinterpret_cast<struct ip6_hdr*>(packet);
-        struct udphdr* udp = reinterpret_cast<struct udphdr*>(packet + sizeof(struct ip6_hdr));
-        uint8_t* data_ptr = packet + sizeof(struct ip6_hdr) + sizeof(struct udphdr);
+    struct ip6_hdr* ip = reinterpret_cast<struct ip6_hdr*>(packet);
+    struct udphdr* udp = reinterpret_cast<struct udphdr*>(packet + sizeof(struct ip6_hdr));
+    uint8_t* data_ptr = packet + sizeof(struct ip6_hdr) + sizeof(struct udphdr);
 
-        ip->ip6_flow = htonl(0x60000000);
-        ip->ip6_plen = htons(sizeof(struct udphdr) + len);
-        ip->ip6_nxt = IPPROTO_UDP;
-        ip->ip6_hlim = 64;
-        ip->ip6_src = dst_ip_;
-        ip->ip6_dst = src_ip_;
+    ip->ip6_flow = htonl(0x60000000);
+    ip->ip6_plen = htons(sizeof(struct udphdr) + len);
+    ip->ip6_nxt = IPPROTO_UDP;
+    ip->ip6_hlim = 64;
+    ip->ip6_src = dst_ip_;
+    ip->ip6_dst = src_ip_;
 
-        udp->source = dst_port_;
-        udp->dest = src_port_;
-        udp->len = htons(sizeof(struct udphdr) + len);
-        udp->check = 0; 
+    udp->source = dst_port_;
+    udp->dest = src_port_;
+    udp->len = htons(sizeof(struct udphdr) + len);
+    udp->check = 0; 
 
-        memcpy(data_ptr, data, len);
-        tun_write_cb_(packet, total_len);
-    }
+    memcpy(data_ptr, data, len);
+    tun_write_cb_(packet, total_len);
+}
 
 static UdpConnectionManagerV6* g_instance_v6 = nullptr;
 
@@ -175,7 +255,7 @@ UdpConnection* UdpConnectionManagerV6::get_or_create_connection(const struct in6
     }
     
     auto it = connections_.find(key);
-    if (it != connections_.end()) return it->second;
+    if (it != connections_.end()) return it->second.get();
 
     if (zero::core::EpollLoop::instance()->get_active_connections() > 500) {
         KeyV6 oldest_key;
@@ -197,30 +277,17 @@ UdpConnection* UdpConnectionManagerV6::get_or_create_connection(const struct in6
              LOGI("Evicting oldest UDPv6 connection.");
              auto vit = connections_.find(oldest_key);
              if (vit != connections_.end()) {
-                 UdpConnection* vic = vit->second;
+                 vit->second->close_connection();
                  connections_.erase(vit);
-                 zero::core::GarbageCollector::instance()->schedule_delete([vic]() { delete vic; });
              }
         }
     }
 
-    auto conn = new UdpProxyConnectionV6(src_ip, src_port, dst_ip, dst_port);
-    
-    // Enqueue connection setup task
-    auto task = new zero::core::ConnectionSetupTask();
-    task->conn_ptr = conn;
-    task->epoll_loop_instance = zero::core::EpollLoop::instance();
-    task->protocol = IPPROTO_UDP;
-    task->is_ipv6 = true;
-    task->src_ip_v6 = src_ip;
-    task->dst_ip_v6 = dst_ip;
-    task->src_port = src_port;
-    task->dst_port = dst_port;
-    zero::core::EpollLoop::instance()->get_connection_worker_pool()->enqueue(task);
-
+    auto conn = std::make_shared<UdpProxyConnectionV6>(src_ip, src_port, dst_ip, dst_port);
+    conn->start_setup();
     conn->set_tun_write_callback(tun_write_cb_);
     connections_[key] = conn;
-    return conn;
+    return conn.get();
 }
 
 void UdpConnectionManagerV6::remove_connection(const struct in6_addr& src_ip, uint16_t src_port, const struct in6_addr& dst_ip, uint16_t dst_port) {
@@ -235,12 +302,7 @@ void UdpConnectionManagerV6::remove_connection(const struct in6_addr& src_ip, ui
         key = {dst_ip, dst_port, src_ip, src_port};
     }
 
-    auto it = connections_.find(key);
-    if (it != connections_.end()) {
-        UdpConnection* conn = it->second;
-        connections_.erase(it);
-        zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-    }
+    connections_.erase(key);
 }
 
 void UdpConnectionManagerV6::cleanup_stale_connections(uint64_t timeout_ms) {
@@ -250,11 +312,8 @@ void UdpConnectionManagerV6::cleanup_stale_connections(uint64_t timeout_ms) {
     for (auto it = connections_.begin(); it != connections_.end(); ) {
         uint64_t effective_timeout = it->second->is_dns() ? 5000 : 300000; // 5 Minutes
         if (now - it->second->last_activity() > effective_timeout) {
-            UdpConnection* conn = it->second;
+            it->second->close_connection();
             it = connections_.erase(it);
-            zero::core::GarbageCollector::instance()->schedule_delete([conn]() {
-                delete conn;
-            });
         } else {
             ++it;
         }
@@ -265,11 +324,7 @@ void UdpConnectionManagerV6::reset_all_connections() {
     std::lock_guard<std::mutex> lock(mutex_);
     LOGI("Resetting all UDPv6 connections. Count: %zu", connections_.size());
     for (auto& pair : connections_) {
-        UdpConnection* conn = pair.second;
-        conn->close_connection();
-        zero::core::GarbageCollector::instance()->schedule_delete([conn]() {
-            delete conn;
-        });
+        pair.second->close_connection();
     }
     connections_.clear();
 }

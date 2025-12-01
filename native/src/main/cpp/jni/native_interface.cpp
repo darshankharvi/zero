@@ -5,6 +5,7 @@
 #include "../tun/tun_io.h"
 #include "../core/epoll_loop.h"
 #include "../core/policy_manager.h"
+#include "../core/nat_table.h"
 #include "../core/crash_handler.h"
 #include "../tcp/user_tcp.h"
 #include "../tcp/user_tcp_v6.h"
@@ -40,14 +41,13 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void* reserved) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_example_zero_network_VpnController_nativeInit(
         JNIEnv* env,
-        jobject clazz_or_instance, // Kotlin object functions are often static
+        jobject clazz_or_instance, 
         jstring logDir) {
     
     const char* path = env->GetStringUTFChars(logDir, nullptr);
     zero::core::CrashHandler::init(path);
     env->ReleaseStringUTFChars(logDir, path);
 
-    // Cache VpnController.INSTANCE and protect method
     jclass clazz = env->FindClass("com/example/zero/network/VpnController");
     if (clazz) {
         jfieldID fidInstance = env->GetStaticFieldID(clazz, "INSTANCE", "Lcom/example/zero/network/VpnController;");
@@ -66,7 +66,6 @@ Java_com_example_zero_network_VpnController_nativeInit(
         }
     }
 
-    // Cache TelemetryManager
     jclass telClass = env->FindClass("com/example/zero/util/TelemetryManager");
     if (telClass) {
         g_telemetry_class = (jclass)env->NewGlobalRef(telClass);
@@ -94,14 +93,17 @@ Java_com_example_zero_network_ZeroDefVpnService_nativeInitTun(
     loop->setTunFd(fd);
 
     if (g_vpn_thread) {
-        LOGE("VPN thread already running?");
-        return -1;
+        LOGE("VPN thread already running? Restarting...");
+        zero::core::EpollLoop::instance()->stop();
+        if (g_vpn_thread->joinable()) g_vpn_thread->join();
+        delete g_vpn_thread;
+        g_vpn_thread = nullptr;
     }
 
     g_vpn_thread = new std::thread([loop]() {
         loop->run();
     });
-    g_vpn_thread->detach();
+    g_vpn_thread->detach(); // Detach to run in background
 
     return 0;
 }
@@ -112,15 +114,7 @@ Java_com_example_zero_network_ZeroDefVpnService_nativeStop(
         jobject instance) {
     LOGI("nativeStop called");
     zero::core::EpollLoop::instance()->stop();
-    
-    if (g_vpn_thread) {
-        // In detach mode, we can't join easily unless we kept the thread object logic differently
-        // But EpollLoop::stop() breaks the loop. The thread will exit.
-        // We should set g_vpn_thread to nullptr.
-        // Ideally we join if possible, but if detached we can't.
-        // Leak the thread object (std::thread) but execution stops.
-        g_vpn_thread = nullptr; 
-    }
+    g_vpn_thread = nullptr; 
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -206,6 +200,7 @@ Java_com_example_zero_network_VpnController_nativeNetworkChanged(
     zero::tcp::TcpConnectionManagerV6::instance()->reset_all_connections();
     zero::udp::UdpConnectionManager::instance()->reset_all_connections();
     zero::udp::UdpConnectionManagerV6::instance()->reset_all_connections();
+    zero::core::NatTable::instance()->clear();
 }
 
 namespace zero {
@@ -284,14 +279,12 @@ void log_connection(long timestamp, int uid, const char* ip, const char* protoco
 }
 }
 
-// Helper to call Java callback
 void report_threat(int uid, const char* type, const char* details, int severity) {
     if (!gJavaVM || !g_vpn_controller_instance) return;
 
     zero::jni::ScopedJniEnv env(gJavaVM);
     if (!env.get()) return;
     
-    // We can reuse the cached instance
     jclass clazz = env.get()->GetObjectClass(g_vpn_controller_instance);
     jmethodID mid = env.get()->GetMethodID(clazz, "onThreatDetected", "(ILjava/lang/String;Ljava/lang/String;I)V");
     if (!mid) return;

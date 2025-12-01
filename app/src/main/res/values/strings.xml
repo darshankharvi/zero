@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Zero</string>
+    <string name="ZERO_API_KEY">dummy_key</string>
 </resources>

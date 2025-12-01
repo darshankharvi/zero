@@ -46,19 +46,19 @@ uint64_t get_now_ms() {
 class TcpProxyConnection : public TcpConnection {
 public:
     TcpProxyConnection(uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port)
-        : src_ip_(src_ip), src_port_(src_port), dst_ip_(dst_ip), dst_port_(dst_port), pending_upstream_buffer_(16 * 1024), state_(State::PENDING_SETUP) {
+        : src_ip_(src_ip), src_port_(src_port), dst_ip_(dst_ip), dst_port_(dst_port), pending_upstream_buffer_(64 * 1024), state_(State::PENDING_SETUP) {
         my_seq_ = 1000;
         client_seq_ = 0;
         last_activity_ = get_now_ms();
         srtt_ = 0;
         rttvar_ = 0;
         rto_ms_ = 1000; // Conservative start
-        peer_window_ = 65535;
+        peer_window_ = 65535; // Default unscaled
         analysis_complete_ = false;
         bytes_sent_ = 0;
         bytes_received_ = 0;
-        rcv_wscale_ = 5; // 1MB buffer / 65535 ~ 16. Let's use 5 (32x) to be safe.
-        snd_wscale_ = 0;
+        rcv_wscale_ = 6; // 64KB Buffer -> ~ Shift 6 is reasonable (allows 4MB window advertisements technically)
+        snd_wscale_ = 0; // Default 0 until negotiated
         zero::core::EpollLoop::instance()->increment_connections();
     }
 
@@ -138,12 +138,34 @@ public:
         const struct tcphdr* tcp = reinterpret_cast<const struct tcphdr*>(tcp_header);
         uint32_t ack_num = ntohl(tcp->ack_seq);
         uint32_t seq_num = ntohl(tcp->seq);
-        peer_window_ = ntohs(tcp->window);
+        
+        // Apply Window Scaling: RFC 1323
+        // The window field in the header is 16-bit. We must left-shift it by the negotiated scale factor.
+        uint32_t raw_window = ntohs(tcp->window);
+        peer_window_ = (raw_window << snd_wscale_);
 
         // ... (logging)
 
         if (tcp->ack) {
             uint64_t now = get_now_ms();
+            
+            // Fast Retransmit Logic
+            if (ack_num == last_ack_num_) {
+                dup_acks_++;
+                if (dup_acks_ == 3) {
+                    if (!unacked_queue_.empty()) {
+                        SentSegment& seg = unacked_queue_.front();
+                        LOGI("Fast Retransmit Triggered for Seq=%u", seg.seq);
+                        send_raw_tcp_packet(seg.flags, seg.seq, client_seq_, seg.data.data(), seg.data.size());
+                        // Don't backoff RTO for fast retransmit, but might want to mark as retransmitted
+                        seg.retries++; 
+                    }
+                }
+            } else {
+                dup_acks_ = 0;
+                last_ack_num_ = ack_num;
+            }
+
             while (!unacked_queue_.empty()) {
                 SentSegment& seg = unacked_queue_.front();
                 uint32_t seg_end = seg.seq + seg.len;
@@ -173,6 +195,13 @@ public:
                 if (kind == 30) { // MPTCP
                      // Ignore MPTCP
                 }
+                if (kind == 2 && len == 4 && i + 2 < options_len) { // MSS
+                    uint16_t mss_val = (options[i + 2] << 8) | options[i + 3];
+                    if (mss_val > 0) {
+                        peer_mss_ = mss_val;
+                        LOGI("Peer MSS: %d", peer_mss_);
+                    }
+                }
                 if (kind == 3 && len == 3 && i + 2 < options_len) { // Window Scale
                     snd_wscale_ = options[i + 2];
                     if (snd_wscale_ > 14) snd_wscale_ = 14; // Max allowed
@@ -183,14 +212,11 @@ public:
             
             // DoH check (IP-based)
             if (dst_port_ == 443) {
-                 const char* doh_ips[] = {"1.1.1.1", "8.8.8.8", "9.9.9.9"};
-                 for (const auto& ip_str : doh_ips) {
-                     if (match_ip_v4(ip_str, dst_ip_)) {
-                         if (zero::core::PolicyManager::instance()->get_doh_handling() == zero::core::DoHHandling::BLOCK) {
-                            close_connection();
-                            return true;
-                         }
-                         break;
+                 // Delegate to PolicyManager for DoH IP checking
+                 if (zero::core::PolicyManager::instance()->is_doh_server(dst_ip_)) {
+                     if (zero::core::PolicyManager::instance()->get_doh_handling() == zero::core::DoHHandling::BLOCK) {
+                        close_connection();
+                        return true;
                      }
                  }
             }
@@ -258,16 +284,48 @@ public:
     void process_payload(const uint8_t* payload, size_t payload_len) {
          // OPTIMIZATION: Only analyze the first data packet (Client Hello)
          if (!analysis_complete_) {
-             std::vector<uint8_t> data(payload, payload + payload_len);
-             std::string sni = zero::analysis::DetectionBridge::extract_sni(data);
-             if (!sni.empty()) {
-                 auto action = zero::core::PolicyManager::instance()->check_flow(0, sni, dst_ip_, dst_port_);
-                 if (action == zero::core::Action::BLOCK) {
-                     close_connection();
-                     return;
+             // Append new payload to the existing buffer
+             analysis_buffer_.insert(analysis_buffer_.end(), payload, payload + payload_len);
+             
+             // If we have too much data and still no SNI, give up to prevent DoS
+             if (analysis_buffer_.size() > 16384) { // 16KB limit for handshake
+                 analysis_complete_ = true;
+                 analysis_buffer_.clear(); // Free memory
+             } else {
+                 std::string sni = zero::analysis::DetectionBridge::extract_sni(analysis_buffer_);
+                 if (!sni.empty()) {
+                     // SNI Found!
+                     auto action = zero::core::PolicyManager::instance()->check_flow(0, sni, dst_ip_, dst_port_);
+                     if (action == zero::core::Action::BLOCK) {
+                         close_connection();
+                         return;
+                     }
+                     analysis_complete_ = true;
+                     analysis_buffer_.clear();
+                 } else {
+                     // SNI not found yet. 
+                     // Heuristic: Is this definitely NOT a ClientHello?
+                     // If buffer is large enough (>100 bytes) and not TLS handshake record (0x16), give up.
+                     if (analysis_buffer_.size() > 5 && analysis_buffer_[0] != 0x16) {
+                         // Not TLS. Maybe HTTP? Try Host header.
+                         // extract_sni handles HTTP host too. If it failed, it's likely raw TCP or encrypted garbage.
+                         // Just stop analyzing.
+                         analysis_complete_ = true;
+                         analysis_buffer_.clear();
+                     } else {
+                         // It looks like TLS but partial. Wait for more data.
+                         // DO NOT forward upstream yet if we want strict blocking.
+                         // BUT blocking upstream write might timeout the handshake if we wait too long.
+                         // For a proxy, we usually can forward and RST later if we detect bad SNI.
+                         // However, strict blocking requires holding.
+                         // Given this is a VPN on a mobile device, let's forward anyway to be fast,
+                         // and issue a RST if we detect a violation later (Optimistic/Reactive Security).
+                         // This matches the behavior of many transparent proxies.
+                         // "Hold until complete" is safer but latency-heavy.
+                         // Let's stick to "Reactive": forward now, but keep buffering for analysis.
+                     }
                  }
              }
-             analysis_complete_ = true;
          }
          
          client_seq_ += payload_len;
@@ -329,7 +387,7 @@ private:
 
     void connect_upstream() {
         auto task = new zero::core::ConnectionSetupTask();
-        task->conn_ptr = this;
+        task->conn_weak = weak_from_this(); // Use weak_ptr
         task->epoll_loop_instance = zero::core::EpollLoop::instance();
         task->protocol = IPPROTO_TCP;
         task->is_ipv6 = false;
@@ -372,10 +430,15 @@ private:
     }
 
     void read_upstream() {
-        uint8_t buf[4096];
-        int max_reads = 10; // Limit reads to prevent starvation
+        // Enterprise Optimization: Use thread_local buffer to avoid large stack allocation (64KB)
+        // while maintaining high throughput capabilities.
+        static thread_local std::vector<uint8_t> buf_vec(65536);
+        uint8_t* buf = buf_vec.data();
+        size_t buf_size = buf_vec.size();
+
+        int max_reads = 5; // Adjusted max_reads since buffer is larger
         while (max_reads-- > 0) {
-            ssize_t n = read(upstream_fd_, buf, sizeof(buf));
+            ssize_t n = read(upstream_fd_, buf, buf_size);
             if (n > 0) send_data_to_tun(buf, n);
             else {
                 if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) close_connection();
@@ -396,7 +459,7 @@ private:
     
     void send_data_to_tun(const uint8_t* data, size_t len) {
         bytes_received_ += len; // From App perspective, this is received BY the app (sent by server)
-        const size_t MSS = 1350;
+        const size_t MSS = peer_mss_ > 0 ? peer_mss_ : 536;
         size_t sent = 0;
         if (len == 0) {
              send_tcp_packet(TH_ACK | TH_PUSH, nullptr, 0);
@@ -434,14 +497,18 @@ private:
     uint32_t src_ip_, dst_ip_;
     uint16_t src_port_, dst_port_;
     uint32_t my_seq_, client_seq_;
+    uint32_t last_ack_num_ = 0;
+    int dup_acks_ = 0;
+    uint16_t peer_mss_ = 1350; // Default safely
     State state_;
     int upstream_fd_ = -1;
     zero::core::CircularBuffer pending_upstream_buffer_;
     uint64_t last_activity_;
     std::deque<SentSegment> unacked_queue_;
     std::map<uint32_t, std::vector<uint8_t>> out_of_order_buffer_;
+    std::vector<uint8_t> analysis_buffer_; // Buffer for handshake analysis
     uint64_t rto_ms_, srtt_, rttvar_;
-    uint16_t peer_window_;
+    uint32_t peer_window_;
     uint8_t snd_wscale_ = 0;
     uint8_t rcv_wscale_ = 0;
 
@@ -588,23 +655,10 @@ void TcpConnectionManager::evict_oldest_connection() {
     auto it = connections_.find(oldest_key);
 
     if (it != connections_.end()) {
-
-        TcpConnection* conn = it->second;
-
-        // Send RST to be polite? 
-
-        // conn->reset_connection(); // Safe to call? yes.
-
-        // But remove_connection handles delete schedule. 
-
-        // Just let it die.
-
+        // Simply erasing the shared_ptr is sufficient. 
+        // The destructor of TcpProxyConnection will be called when the last reference (this one) is gone.
+        // Note: If EpollLoop holds a weak_ptr or if the connection is in a callback, shared_ptr handles safety.
         connections_.erase(it);
-
-        zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-
-        // Note: decrement_connections is called in destructor
-
     }
 
 }
@@ -612,186 +666,73 @@ void TcpConnectionManager::evict_oldest_connection() {
 
 
 TcpConnection* TcpConnectionManager::create_connection(uint32_t s, uint16_t sp, uint32_t d, uint16_t dp) {
-
-    // We need to unlock before evicting because evict takes the lock? 
-
-    // No, evict needs the lock. But create_connection HAS the lock.
-
-    // Recursive lock? Or refactor.
-
-    // Refactoring: create_connection holds lock. We can't call a method that takes lock.
-
-    // We should implement eviction INLINE or use a helper that assumes lock held.
-
-    
-
     std::lock_guard<std::mutex> lock(mutex_);
-
-    
 
     if (zero::core::EpollLoop::instance()->get_active_connections() > 500) {
-
-        // Inline Eviction Strategy (Lock already held)
-
         TcpKey oldest_key = connections_.begin()->first;
-
         uint64_t oldest_time = -1;
-
         bool found = false;
 
-
-
         for (const auto& pair : connections_) {
-
             uint64_t t = pair.second->last_activity();
-
             if (t < oldest_time) {
-
                 oldest_time = t;
-
                 oldest_key = pair.first;
-
                 found = true;
-
             }
-
         }
-
         
-
         if (found) {
-
             LOGI("Evicting oldest TCP connection (inline).");
-
-            auto it = connections_.find(oldest_key);
-
-            if (it != connections_.end()) {
-
-                TcpConnection* conn = it->second;
-
-                connections_.erase(it);
-
-                zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-
-            }
-
+            connections_.erase(oldest_key);
         }
-
     }
-
-
 
     TcpKey key = make_key(s, sp, d, dp);
+    if (connections_.count(key)) return connections_[key].get();
 
-    if (connections_.count(key)) return connections_[key];
-
-    auto conn = new TcpProxyConnection(s, sp, d, dp);
-
+    auto conn = std::make_shared<TcpProxyConnection>(s, sp, d, dp);
     conn->set_tun_write_callback(tun_write_cb_);
-
     connections_[key] = conn;
-
-        return conn;
-
-    }
-
-    
-
-    TcpConnection* TcpConnectionManager::get_connection(uint32_t s, uint16_t sp, uint32_t d, uint16_t dp) {
-
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        TcpKey key = make_key(s, sp, d, dp);
-
-        auto it = connections_.find(key);
-
-        return (it != connections_.end()) ? it->second : nullptr;
-
-    }
-
-    
-
-    void TcpConnectionManager::remove_connection(uint32_t s, uint16_t sp, uint32_t d, uint16_t dp) {
-
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        TcpKey key = make_key(s, sp, d, dp);
-
-        auto it = connections_.find(key);
-
-        if (it != connections_.end()) {
-
-            TcpConnection* conn = it->second;
-
-            connections_.erase(it);
-
-            zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-
-        }
-
-    }
-
-    
-
-    void TcpConnectionManager::cleanup_closed_connections() {
-
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    uint64_t now = get_now_ms();
-
-    uint64_t timeout = 1800000; // 30 Minutes for Enterprise Reliability
-
-    std::vector<TcpKey> to_remove;
-
-    for (auto const& [key, conn] : connections_) {
-
-        conn->check_timeouts();
-
-        if (conn->is_closed() || (now - conn->last_activity() > timeout)) {
-
-            to_remove.push_back(key);
-
-        }
-
-    }
-
-    for (const auto& key : to_remove) {
-
-        auto it = connections_.find(key);
-
-        if (it != connections_.end()) {
-
-            TcpConnection* conn = it->second;
-
-            connections_.erase(it);
-
-            zero::core::GarbageCollector::instance()->schedule_delete([conn]() { delete conn; });
-
-        }
-
-    }
-
+    return conn.get();
 }
-void TcpConnectionManager::reset_all_connections() {
-    std::vector<TcpConnection*> conns_to_reset;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& pair : connections_) {
-            conns_to_reset.push_back(pair.second);
+    
+TcpConnection* TcpConnectionManager::get_connection(uint32_t s, uint16_t sp, uint32_t d, uint16_t dp) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    TcpKey key = make_key(s, sp, d, dp);
+    auto it = connections_.find(key);
+    return (it != connections_.end()) ? it->second.get() : nullptr;
+}
+    
+void TcpConnectionManager::remove_connection(uint32_t s, uint16_t sp, uint32_t d, uint16_t dp) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    TcpKey key = make_key(s, sp, d, dp);
+    connections_.erase(key);
+}
+    
+void TcpConnectionManager::cleanup_closed_connections() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uint64_t now = get_now_ms();
+    uint64_t timeout = 1800000; // 30 Minutes
+
+    for (auto it = connections_.begin(); it != connections_.end(); ) {
+        it->second.get()->check_timeouts();
+        if (it->second.get()->is_closed() || (now - it->second.get()->last_activity() > timeout)) {
+            it = connections_.erase(it);
+        } else {
+            ++it;
         }
-        connections_.clear();
     }
+}
+
+void TcpConnectionManager::reset_all_connections() {
+    std::lock_guard<std::mutex> lock(mutex_);
     
-    LOGI("Resetting all TCP connections. Count: %zu", conns_to_reset.size());
-    
-    // Perform reset without holding the manager lock to avoid deadlock
-    // (reset_connection -> close_connection -> remove_connection would deadlock)
-    for (auto* conn : conns_to_reset) {
-        conn->reset_connection();
-        zero::core::GarbageCollector::instance()->schedule_delete([conn]() {
-            delete conn;
-        });
+    LOGI("Resetting all TCP connections. Count: %zu", connections_.size());
+    for (auto& pair : connections_) {
+        pair.second->reset_connection();
     }
+    connections_.clear();
 }
 // Definition of the checksum function moved from top
 uint16_t checksum(const void* data, int len) {
