@@ -4,11 +4,52 @@ extern crate libc;
 
 mod quic; 
 mod http;
+mod risk_scorer;
 #[cfg(test)]
 mod tests;
 
 use std::slice;
 use tls_parser::{parse_tls_plaintext, TlsMessage, TlsMessageHandshake, TlsExtension, parse_tls_extensions};
+use risk_scorer::{RiskScorer, FlowMetrics, AnalysisResult};
+
+// --- Risk Analysis ---
+
+#[no_mangle]
+pub extern "C" fn analyze_flow_risk(
+    metrics: *const FlowMetrics,
+    sni: *const i8,
+    host: *const i8,
+    tls_version: u16,
+    app_package: *const i8,
+    out_result: *mut AnalysisResult
+) {
+    if metrics.is_null() || out_result.is_null() {
+        return;
+    }
+
+    let m_ref = unsafe { &*metrics };
+    
+    let sni_str = if !sni.is_null() {
+        unsafe { std::ffi::CStr::from_ptr(sni as *const _).to_str().ok() }
+    } else { None };
+
+    let host_str = if !host.is_null() {
+        unsafe { std::ffi::CStr::from_ptr(host as *const _).to_str().ok() }
+    } else { None };
+    
+    let pkg_str = if !app_package.is_null() {
+        unsafe { std::ffi::CStr::from_ptr(app_package as *const _).to_str().ok() }
+    } else { None };
+
+    // Constructing specific scorer for this call. 
+    // Optimization: Use lazy_static! or OnceCell in production for shared state.
+    let scorer = RiskScorer::new();
+    let res = scorer.score_flow(m_ref, sni_str, host_str, tls_version, pkg_str);
+
+    unsafe {
+        *out_result = res;
+    }
+}
 
 // --- TLS Analysis ---
 
@@ -38,7 +79,7 @@ pub extern "C" fn analyze_tcp_payload(
                     if let Ok((_rem, extensions)) = parse_tls_extensions(ext_slice) {
                         for ext in extensions {
                             // Check for SNI
-                            if let TlsExtension::SNI(sni_vec) = ext {
+                            if let TlsExtension::SNI(ref sni_vec) = ext {
                                 if let Some((_type, name)) = sni_vec.first() {
                                     let name_len = name.len();
                                     if name_len < out_sni_cap {
@@ -53,7 +94,7 @@ pub extern "C" fn analyze_tcp_payload(
                             // Check for ECH (Encrypted Client Hello)
                             // Draft-13+ uses 0xFE0D. Previous drafts used others, but 0xFE0D is standard now.
                             if let TlsExtension::Unknown(type_id, _) = ext {
-                                if type_id == 0xFE0D {
+                                if type_id == tls_parser::TlsExtensionType(0xFE0D) {
                                     if !out_flags.is_null() {
                                         unsafe { *out_flags |= 1; } // Bit 1 = ECH Present
                                     }
@@ -101,7 +142,7 @@ pub extern "C" fn analyze_tcp_payload(
                                     }
                                 },
                                 TlsExtension::Unknown(type_id, _) => {
-                                    if type_id == 0xFE0D {
+                                    if type_id == tls_parser::TlsExtensionType(0xFE0D) {
                                         if !out_flags.is_null() {
                                             unsafe { *out_flags |= 1; }
                                         }

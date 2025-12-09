@@ -34,5 +34,8 @@ data class ConnectionLog(
     val port: Int,
     val bytesSent: Long,
     val bytesReceived: Long,
-    val isBlocked: Boolean
+    val isBlocked: Boolean,
+    val sni: String? = null,
+    val riskScore: Float = 0.0f,
+    val threatLevel: Int = 0
 )

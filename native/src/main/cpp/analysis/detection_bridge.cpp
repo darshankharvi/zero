@@ -43,5 +43,21 @@ bool DetectionBridge::is_dns(const std::vector<uint8_t>& payload) {
     return res == 100;
 }
 
+AnalysisResult DetectionBridge::analyze_risk(uint32_t flow_id, float pps, uint32_t tx, uint32_t rx, uint64_t ts, const std::string& sni, const std::string& host, uint16_t tls_ver, const std::string& pkg) {
+    FlowMetrics metrics = { flow_id, pps, tx, rx, ts };
+    AnalysisResult res = { 0.0f, 0, false };
+    
+    analyze_flow_risk(
+        &metrics, 
+        sni.empty() ? nullptr : sni.c_str(), 
+        host.empty() ? nullptr : host.c_str(), 
+        tls_ver, 
+        pkg.empty() ? nullptr : pkg.c_str(), 
+        &res
+    );
+    
+    return res;
+}
+
 }
 }

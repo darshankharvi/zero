@@ -1,3 +1,0 @@
--- Configuring done
--- Generating done
--- Build files have been written to: C:/Users/Darshan kharvi/AndroidStudioProjects/Zero/native/.cxx/Debug/345x6e4o/arm64-v8a

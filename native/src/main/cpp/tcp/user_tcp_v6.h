@@ -19,6 +19,9 @@ public:
     void close_connection() override;
     void reset_connection() override;
     
+    // Helper for Async Callback
+    void set_fast_path(bool val) { fast_path_ = val; }
+    
     bool is_closed() const override { return state_ == State::CLOSED; }
     uint64_t last_activity() const override { return last_activity_; }
     
@@ -85,6 +88,13 @@ private:
     
     uint32_t peer_window_;
     bool analysis_complete_;
+    
+    // Analysis
+    std::atomic<bool> fast_path_ = {false};
+    std::atomic<bool> analysis_started_ = {false};
+    std::string sni_;
+    float risk_score_ = 0.0f;
+    int threat_level_ = 0;
     
     uint16_t peer_mss_ = 1350;
     uint32_t last_ack_num_ = 0;

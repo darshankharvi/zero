@@ -22,7 +22,8 @@
 
 #define LOG_TAG "ZeroUserUdp"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+// Force disable verbose logs for performance even in Debug
+#define LOGI(...)
 
 namespace zero {
 namespace udp {
@@ -131,77 +132,82 @@ void UdpProxyConnection::on_tun_packet(const uint8_t* payload, size_t len) {
         return;
     }
 
-    // OPTIMIZATION: Only inspect the first few packets (Handshake/DNS)
-    if (packets_processed_ < MAX_PACKETS_TO_INSPECT) {
-        // QUIC / HTTP3 Inspection
-        std::vector<uint8_t> data_vec(payload, payload + len); 
-        std::string quic_sni = zero::analysis::DetectionBridge::extract_quic_sni(data_vec);
-        if (!quic_sni.empty()) {
-                LOGI("QUIC Hello: %s", quic_sni.c_str());
-                auto action = zero::core::PolicyManager::instance()->check_flow(uid_, quic_sni, dst_ip_, dst_port_);
+    
+    send(upstream_fd_, payload, len, 0);
+
+    // OPTIMIZATION: Check Once
+    if (!analysis_started_) {
+        analysis_started_ = true;
+        
+        auto self = std::static_pointer_cast<UdpProxyConnection>(shared_from_this());
+        std::vector<uint8_t> packet_copy(payload, payload + len);
+        
+        zero::core::EpollLoop::instance()->get_connection_worker_pool()->enqueue_generic([self, packet_copy]() {
+            // Worker Thread Analysis
+            std::string quic_sni = zero::analysis::DetectionBridge::extract_quic_sni(packet_copy);
+            
+            if (!quic_sni.empty()) {
+                auto action = zero::core::PolicyManager::instance()->check_flow(self->uid_, quic_sni, self->get_dst_ip_v4(), self->get_dst_port());
                 if (action == zero::core::Action::BLOCK) {
-                    LOGE("Blocking QUIC flow to %s", quic_sni.c_str());
+                    zero::core::EpollLoop::instance()->post([self]() {
+                        self->close_connection();
+                    });
                     return;
                 }
-        }
-        
-        // Deep Packet Inspection (DNS)
-        if (dst_port_ == 53 && len > 12) { // UDP Port 53 = DNS
-            // Parse DNS Header
-            // ID (2), Flags (2), QDCOUNT (2), ANCOUNT (2), NSCOUNT (2), ARCOUNT (2)
-            uint16_t q_count = (payload[4] << 8) | payload[5];
-            
-            if (q_count == 1) {
-                // Parse Query Section to extract QNAME
-                int offset = 12;
-                std::string domain_name;
-                
-                // Simple label parser (3www6google3com0)
-                while (offset < len) {
-                    uint8_t len_label = payload[offset++];
-                    if (len_label == 0) break;
-                    if ((len_label & 0xC0) == 0xC0) { offset++; break; } // Compression pointer
-                    
-                    if (!domain_name.empty()) domain_name += ".";
-                    if (offset + len_label > len) break;
-                    
-                    domain_name.append((char*)&payload[offset], len_label);
-                    offset += len_label;
-                }
-                
-                if (!domain_name.empty()) {
-                    LOGI("DNS Query: %s", domain_name.c_str());
-                    auto action = zero::core::PolicyManager::instance()->check_flow(uid_, domain_name, dst_ip_, dst_port_);
-                    if (action == zero::core::Action::BLOCK) {
-                        LOGE("Blocking DNS query for: %s", domain_name.c_str());
-                        
-                        // Spoof NXDOMAIN Response
-                        std::vector<uint8_t> dns_resp(payload, payload + len);
-                        if (len >= 4) {
-                            // Set QR=1 (Response), RA=1 (Recursion Available), RCODE=3 (NXDOMAIN)
-                            dns_resp[2] |= 0x80; // QR bit
-                            dns_resp[3] |= 0x80; // RA bit
-                            dns_resp[3] = (dns_resp[3] & 0xF0) | 0x03; // RCODE bits
-                            
-                            send_back_to_tun(dns_resp.data(), dns_resp.size());
-                        }
-                        // Log blocked DNS
-                        char dst_ip_str[INET_ADDRSTRLEN];
-                        inet_ntop(AF_INET, &dst_ip_, dst_ip_str, INET_ADDRSTRLEN);
-                        zero::jni::log_connection((long)time(nullptr) * 1000, uid_, dst_ip_str, "DNS", 53, bytes_sent_, bytes_received_, true);
-                        return;
-                    }
-                }
             }
-        }
+            
+            // DNS Analysis
+            if (self->get_dst_port() == htons(53) && packet_copy.size() > 12) {
+                 uint16_t q_count = (packet_copy[4] << 8) | packet_copy[5];
+                 
+                 if (q_count == 1) {
+                     size_t offset = 12;
+                     std::string domain_name;
+                     size_t len = packet_copy.size();
+                     const uint8_t* payload_ptr = packet_copy.data();
+                     
+                     while (offset < len) {
+                         uint8_t len_label = payload_ptr[offset++];
+                         if (len_label == 0) break;
+                         if ((len_label & 0xC0) == 0xC0) { offset++; break; }
+                         
+                         if (!domain_name.empty()) domain_name += ".";
+                         if (offset + len_label > len) break;
+                         
+                         domain_name.append((char*)&payload_ptr[offset], len_label);
+                         offset += len_label;
+                     }
+                     
+                     if (!domain_name.empty()) {
+                         auto action = zero::core::PolicyManager::instance()->check_flow(self->uid_, domain_name, self->get_dst_ip_v4(), self->get_dst_port());
+                         if (action == zero::core::Action::BLOCK) {
+                             zero::core::EpollLoop::instance()->post([self, domain_name, packet_copy]() {
+                                 LOGE("Blocking DNS query for: %s", domain_name.c_str());
+                                 
+                                 std::vector<uint8_t> dns_resp = packet_copy;
+                                 if (dns_resp.size() >= 4) {
+                                     dns_resp[2] |= 0x80; // QR
+                                     dns_resp[3] |= 0x80; // RA
+                                     dns_resp[3] = (dns_resp[3] & 0xF0) | 0x03; // RCODE=3 (NXDOMAIN)
+                                     
+                                     self->send_back_to_tun(dns_resp.data(), dns_resp.size());
+                                 }
+                                 
+                                 char dst_ip_str[INET_ADDRSTRLEN];
+                                 inet_ntop(AF_INET, &self->dst_ip_, dst_ip_str, INET_ADDRSTRLEN);
+                                 zero::jni::log_connection((long)time(nullptr) * 1000, self->uid_, dst_ip_str, "DNS", 53, self->bytes_sent_, self->bytes_received_, true);
+                             });
+                             return;
+                         }
+                     }
+                 }
+            }
+        });
     }
-    
-    packets_processed_++;
-    send(upstream_fd_, payload, len, 0);
 }
 
 void UdpProxyConnection::close_connection() {
-    if (upstream_fd_ != -1 || packets_processed_ > 0) {
+    if (upstream_fd_ != -1) {
             char dst_ip_str[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &dst_ip_, dst_ip_str, INET_ADDRSTRLEN);
             zero::jni::log_connection(

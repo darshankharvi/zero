@@ -49,6 +49,9 @@ public:
     // Method to be called by worker threads to notify EpollLoop
     void notify_connection_setup_complete(std::shared_ptr<NativeVpnConnection> conn, ConnectionSetupResult result, int upstream_fd, int resolved_uid);
 
+    // Post a generic task to be executed on the Epoll thread
+    void post(std::function<void()> task);
+
     // Getter for the connection worker pool
     ConnectionWorkerPool* get_connection_worker_pool() { return connection_worker_pool_.get(); }
 
@@ -70,18 +73,23 @@ private:
     std::mutex queue_mutex_;
     
     void process_tun_output();
-    void process_connection_completion_events(); // New method to process events
+    void process_connection_completion_events(); 
+    void process_generic_tasks(); // New helper
 
-    uint64_t rx_accum_; // RX (Download) accumulator
-    uint64_t tx_accum_; // TX (Upload) accumulator
+    uint64_t rx_accum_; 
+    uint64_t tx_accum_; 
     uint64_t last_telemetry_ms_;
 
     // Connection completion notification members
-    int completion_event_fd_; // eventfd to signal completion events
-    std::queue<ConnectionCompletionEvent> completion_events_; // Queue for pending completion events
-    std::mutex completion_events_mutex_; // Mutex to protect the queue
+    int completion_event_fd_; 
+    std::queue<ConnectionCompletionEvent> completion_events_; 
+    std::mutex completion_events_mutex_; 
 
-    std::unique_ptr<ConnectionWorkerPool> connection_worker_pool_; // Member for worker pool
+    // Generic task queue
+    std::queue<std::function<void()>> generic_tasks_;
+    std::mutex generic_tasks_mutex_;
+
+    std::unique_ptr<ConnectionWorkerPool> connection_worker_pool_; 
 };
 
 }

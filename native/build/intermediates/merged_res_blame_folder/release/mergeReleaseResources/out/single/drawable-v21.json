@@ -1,0 +1,26 @@
+[
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v21/abc_edit_text_material.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/drawable-v21/abc_edit_text_material.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v21/abc_list_divider_material.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/drawable-v21/abc_list_divider_material.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v21/notification_action_background.xml",
+        "source": "com.zero.nativelib.native-core-1.17.0-18:/drawable-v21/notification_action_background.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v21/abc_btn_colored_material.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/drawable-v21/abc_btn_colored_material.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v21/abc_action_bar_item_background_material.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/drawable-v21/abc_action_bar_item_background_material.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v21/abc_dialog_material_background.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/drawable-v21/abc_dialog_material_background.xml"
+    }
+]

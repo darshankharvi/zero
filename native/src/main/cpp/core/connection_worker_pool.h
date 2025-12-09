@@ -70,6 +70,7 @@ public:
     ~ConnectionWorkerPool();
 
     void enqueue(ConnectionSetupTask* task);
+    void enqueue_generic(std::function<void()> task); // New generic task support
     void shutdown();
 
 private:
@@ -78,6 +79,7 @@ private:
     EpollLoop* epoll_loop_notifier_; // How workers notify EpollLoop
     std::vector<std::thread> workers_;
     std::queue<ConnectionSetupTask*> tasks_;
+    std::queue<std::function<void()>> generic_tasks_; // New generic queue
     std::mutex queue_mutex_;
     std::condition_variable condition_;
     std::atomic<bool> stop_;

@@ -24,11 +24,18 @@
 #include "vpn_protector.h"
 
 #define LOG_TAG "ZeroSocketBridge"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+// Force disable verbose logs for performance even in Debug
+#define LOGI(...) 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace zero {
 namespace core {
+
+static uint64_t get_now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 uint16_t checksum(const void* data, size_t len) {
     const uint16_t* ptr = static_cast<const uint16_t*>(data);
@@ -68,19 +75,24 @@ uint16_t pseudo_checksum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len
 }
 
 void process_ipv4_icmp(const uint8_t* packet, size_t len, struct iphdr* ip) {
-    struct icmphdr* icmp = reinterpret_cast<struct icmphdr*>(const_cast<uint8_t*>(packet) + (ip->ihl * 4));
+    size_t ip_len = ip->ihl * 4;
+    if (len < ip_len + sizeof(struct icmphdr)) return;
+
+    struct icmphdr* icmp = reinterpret_cast<struct icmphdr*>(const_cast<uint8_t*>(packet) + ip_len);
     
     if (icmp->type == ICMP_ECHO) {
         uint32_t tmp = ip->saddr; ip->saddr = ip->daddr; ip->daddr = tmp;
         icmp->type = ICMP_ECHOREPLY;
         icmp->checksum = 0;
-        size_t icmp_len = len - (ip->ihl * 4);
+        size_t icmp_len = len - ip_len;
         icmp->checksum = checksum(icmp, icmp_len);
         EpollLoop::instance()->send_to_tun(packet, len);
     }
 }
 
 void process_ipv6_icmp(const uint8_t* packet, size_t len, struct ip6_hdr* ip6) {
+    if (len < sizeof(struct ip6_hdr) + sizeof(struct icmp6_hdr)) return;
+
     struct icmp6_hdr* icmp6 = reinterpret_cast<struct icmp6_hdr*>(const_cast<uint8_t*>(packet) + sizeof(struct ip6_hdr));
     
     if (icmp6->icmp6_type == ICMP6_ECHO_REQUEST) {
@@ -167,6 +179,7 @@ void handle_upstream_data(int fd, uint32_t events) {
         ssize_t n = read(fd, buf->data + 40, BUFFER_SIZE - 40);
         
         if (n > 0) {
+            // ... (keep existing logic) ...
             struct iphdr* ip = reinterpret_cast<struct iphdr*>(buf->data);
             ip->version = 4; ip->ihl = 5; ip->tos = 0;
             ip->tot_len = htons(sizeof(struct iphdr) + (key->protocol == IPPROTO_TCP ? sizeof(struct tcphdr) : sizeof(struct udphdr)) + n);
@@ -189,6 +202,7 @@ void handle_upstream_data(int fd, uint32_t events) {
             }
         } else {
              if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                EpollLoop::instance()->removeFd(fd); // Cleanup Epoll handler
                 NatTable::instance()->remove(*key);
             }
         }
@@ -197,11 +211,14 @@ void handle_upstream_data(int fd, uint32_t events) {
 }
 
 void process_ipv4_tcp(const uint8_t* packet, size_t len, struct iphdr* ip) {
-    if (len < (ip->ihl * 4) + sizeof(struct tcphdr)) return;
+    if (ip->ihl < 5) return; // Validate IP Header Length
+    size_t ip_len = ip->ihl * 4;
+    if (len < ip_len + sizeof(struct tcphdr)) return;
     
-    struct tcphdr* tcp = reinterpret_cast<struct tcphdr*>(const_cast<uint8_t*>(packet) + (ip->ihl * 4));
-    int ip_len = ip->ihl * 4;
-    int tcp_len = tcp->doff * 4;
+    struct tcphdr* tcp = reinterpret_cast<struct tcphdr*>(const_cast<uint8_t*>(packet) + ip_len);
+    if (tcp->doff < 5) return; // Validate TCP Header Length
+    size_t tcp_len = tcp->doff * 4;
+    
     if (len < ip_len + tcp_len) return;
     const uint8_t* payload = packet + ip_len + tcp_len;
     size_t payload_len = len - ip_len - tcp_len;
@@ -251,7 +268,11 @@ void process_packet(const uint8_t* const_packet, size_t len) {
         } else if (ip->protocol == IPPROTO_TCP) {
             process_ipv4_tcp(packet, len, ip);
         } else if (ip->protocol == IPPROTO_UDP) {
-             struct udphdr* udp = reinterpret_cast<struct udphdr*>(packet + (ip->ihl * 4));
+             size_t ip_len = ip->ihl * 4;
+             if (len < ip_len + sizeof(struct udphdr)) return; // Malformed UDP
+
+             struct udphdr* udp = reinterpret_cast<struct udphdr*>(packet + ip_len);
+             
              // Check NatTable for UDP (Fast Path)
              ConnectionKey key{
                  static_cast<uint32_t>(ip->saddr),
@@ -262,14 +283,21 @@ void process_packet(const uint8_t* const_packet, size_t len) {
              };
              if (NatTable::instance()->get(key)) {
                  ConnectionEntry* entry = NatTable::instance()->get(key);
-                 size_t ip_len = ip->ihl * 4;
                  size_t payload_len = len - ip_len - sizeof(struct udphdr);
-                 if (payload_len > 0) write(entry->upstream_fd, packet + ip_len + sizeof(struct udphdr), payload_len);
+                 if (payload_len > 0) {
+                     ssize_t sent = write(entry->upstream_fd, packet + ip_len + sizeof(struct udphdr), payload_len);
+                     if (sent < 0) {
+                         // Stale connection? Remove mapping so we can re-establish.
+                         EpollLoop::instance()->removeFd(entry->upstream_fd); // Cleanup Epoll
+                         NatTable::instance()->remove(key);
+                     } else {
+                         entry->last_activity_ms = get_now_ms();
+                     }
+                 }
              } else {
                  auto conn = zero::udp::UdpConnectionManager::instance()->get_or_create_connection(
                      ip->saddr, udp->source, ip->daddr, udp->dest
                  );
-                 size_t ip_len = ip->ihl * 4;
                  conn->on_tun_packet(packet + ip_len + sizeof(struct udphdr), len - ip_len - sizeof(struct udphdr));
              }
         }

@@ -1,0 +1,54 @@
+[
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_primary_text_material_light.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_primary_text_material_light.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/switch_thumb_material_dark.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/switch_thumb_material_dark.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_secondary_text_material_light.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_secondary_text_material_light.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_hint_foreground_material_light.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_hint_foreground_material_light.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_background_cache_hint_selector_material_dark.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_background_cache_hint_selector_material_dark.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_hint_foreground_material_dark.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_hint_foreground_material_dark.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_background_cache_hint_selector_material_light.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_background_cache_hint_selector_material_light.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_secondary_text_material_dark.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_secondary_text_material_dark.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_primary_text_disable_only_material_dark.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_primary_text_disable_only_material_dark.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_primary_text_disable_only_material_light.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_primary_text_disable_only_material_light.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/switch_thumb_material_light.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/switch_thumb_material_light.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_search_url_text.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_search_url_text.xml"
+    },
+    {
+        "merged": "com.zero.nativelib.native-release-25:/color/abc_primary_text_material_dark.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/color/abc_primary_text_material_dark.xml"
+    }
+]

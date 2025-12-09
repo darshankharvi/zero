@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <ctime>
 #include <algorithm>
+#include "../analysis/detection_bridge.h"
 
 #define LOG_TAG "ZeroUserTcpV6"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -266,8 +267,44 @@ bool TcpProxyConnectionV6::on_tun_packet(const uint8_t* ip_header, int ip_len, c
 }
 
     void TcpProxyConnectionV6::process_payload(const uint8_t* payload, size_t payload_len) {
-        client_seq_ += payload_len;
+        if (payload_len > 16384) return;
+
+        // Keep alive reference
+        auto self = std::static_pointer_cast<TcpProxyConnectionV6>(shared_from_this());
+
+        // Optimistic Forwarding
         write_upstream(payload, payload_len);
+        client_seq_ += payload_len;
+        
+        if (state_ == State::CLOSED) return;
+        
+        if (fast_path_) return;
+
+        if (!analysis_started_) {
+             // Fast fail for non-TLS
+             if (payload_len > 0 && payload[0] != 0x16) {
+                 fast_path_ = true;
+                 return;
+             }
+
+             analysis_started_ = true;
+             std::vector<uint8_t> packet_copy(payload, payload + payload_len);
+
+             zero::core::EpollLoop::instance()->get_connection_worker_pool()->enqueue_generic([self, packet_copy]() {
+                 std::string sni = zero::analysis::DetectionBridge::extract_sni(packet_copy);
+                 
+                 if (!sni.empty()) {
+                     auto action = zero::core::PolicyManager::instance()->check_flow(self->uid_, sni, 0, self->get_dst_port());
+                     
+                     if (action == zero::core::Action::BLOCK) {
+                         // Only post back if blocked
+                         zero::core::EpollLoop::instance()->post([self]() {
+                             self->reset_connection();
+                         });
+                     }
+                 }
+             });
+        }
     }
 
 

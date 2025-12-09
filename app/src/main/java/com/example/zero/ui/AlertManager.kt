@@ -65,6 +65,11 @@ object AlertManager {
         }
     }
 
+    fun onHighRiskFlow(uid: Int, target: String, score: Float) {
+        val severity = if (score > 0.8) 4 else 3
+        logThreat("App($uid)", "Risk Score: $score", "Accessing $target", severity)
+    }
+
     private fun showNotification(appName: String, threatType: String, details: String) {
         try {
             // Intent to open ThreatLogActivity when clicked

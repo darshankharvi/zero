@@ -1,0 +1,34 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.zero.analysis-release-24:/values-land/values-land.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\Darshan kharvi\\.gradle\\caches\\8.13\\transforms\\b57dd9e97d211dab0cc8ae70d50337c4\\transformed\\appcompat-1.7.1\\res\\values-land\\values-land.xml",
+                    "from": {
+                        "startLines": "2,3,4",
+                        "startColumns": "4,4,4",
+                        "startOffsets": "55,125,196",
+                        "endColumns": "69,70,67",
+                        "endOffsets": "120,191,259"
+                    }
+                }
+            ]
+        },
+        {
+            "outputFile": "com.zero.analysis-mergeReleaseResources-22:/values-land/values-land.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\Darshan kharvi\\.gradle\\caches\\8.13\\transforms\\b57dd9e97d211dab0cc8ae70d50337c4\\transformed\\appcompat-1.7.1\\res\\values-land\\values-land.xml",
+                    "from": {
+                        "startLines": "2,3,4",
+                        "startColumns": "4,4,4",
+                        "startOffsets": "55,125,196",
+                        "endColumns": "69,70,67",
+                        "endOffsets": "120,191,259"
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -1,0 +1,7 @@
+ninja: Entering directory `C:\Users\Darshan kharvi\AndroidStudioProjects\zero\native\.cxx\RelWithDebInfo\1783jx4q\x86'
+[1/6] Building CXX object CMakeFiles/zero.dir/jni/native_interface.cpp.o
+[2/6] Building CXX object CMakeFiles/zero.dir/core/socket_bridge.cpp.o
+[3/6] Building CXX object CMakeFiles/zero.dir/udp/user_udp.cpp.o
+[4/6] Building CXX object CMakeFiles/zero.dir/udp/user_udp_v6.cpp.o
+[5/6] Building CXX object CMakeFiles/zero.dir/core/epoll_loop.cpp.o
+[6/6] Linking CXX shared library "C:\Users\Darshan kharvi\AndroidStudioProjects\zero\native\build\intermediates\cxx\RelWithDebInfo\1783jx4q\obj\x86\libzero.so"

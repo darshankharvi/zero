@@ -53,6 +53,26 @@ int TunIO::read_packet(uint8_t* buffer, int buffer_size) {
     return static_cast<int>(bytes_read);
 }
 
+int TunIO::read_packets(uint8_t** buffers, int* lengths, int max_packets, int buffer_size) {
+    int count = 0;
+    while (count < max_packets) {
+        ssize_t bytes_read = read(fd_, buffers[count], buffer_size);
+        if (bytes_read < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            if (count == 0) {
+                LOGE("read failed: %s", strerror(errno));
+                return -1;
+            }
+            break;
+        }
+        lengths[count] = static_cast<int>(bytes_read);
+        count++;
+    }
+    return count;
+}
+
 int TunIO::write_packet(const uint8_t* buffer, int length) {
     ssize_t bytes_written = write(fd_, buffer, length);
     if (bytes_written < 0) {

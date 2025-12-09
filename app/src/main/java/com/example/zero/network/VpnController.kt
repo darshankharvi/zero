@@ -62,7 +62,7 @@ object VpnController {
 
         // Called from C++ to log connection history
 
-        fun logConnection(timestamp: Long, uid: Int, ip: String, protocol: String, port: Int, sent: Long, received: Long, blocked: Boolean) {
+        fun logConnection(timestamp: Long, uid: Int, ip: String, protocol: String, port: Int, sent: Long, received: Long, blocked: Boolean, sni: String?, riskScore: Float, threatLevel: Int) {
 
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
 
@@ -76,7 +76,7 @@ object VpnController {
 
                         appUid = uid,
 
-                        domain = null, // Can be enriched later if reverse DNS or SNI is available in context
+                        domain = sni, 
 
                         ipAddress = ip,
 
@@ -88,11 +88,21 @@ object VpnController {
 
                         bytesReceived = received,
 
-                        isBlocked = blocked
+                        isBlocked = blocked,
+
+                        sni = sni,
+
+                        riskScore = riskScore,
+
+                        threatLevel = threatLevel
 
                     )
 
                     dao.insert(log)
+                    
+                    if (threatLevel >= 3) { // High or Critical
+                        com.example.zero.ui.AlertManager.onHighRiskFlow(uid, sni ?: ip, riskScore)
+                    }
 
                 } catch (e: Exception) {
 

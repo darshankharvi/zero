@@ -30,17 +30,21 @@ public:
     size_t write(const uint8_t* data, size_t len) {
         if (len == 0) return 0;
         
+        // Sanity check for massive inputs (likely corruption)
+        if (len > max_capacity_) {
+            // Log error? For now just cap to max_capacity to prevent OOM
+            len = max_capacity_; 
+        }
+        
         // Auto-resize if space is insufficient
         if (capacity() - size_ < len) {
-            size_t new_cap = std::max(capacity() * 2, size_ + len);
+            size_t needed = size_ + len;
+            size_t double_cap = capacity() * 2;
+            size_t new_cap = (double_cap > needed) ? double_cap : needed; // Manual max to avoid type issues
+            
             if (new_cap > max_capacity_) {
                 new_cap = max_capacity_;
             }
-            
-            // If still not enough space after capping, truncate or fail?
-            // For TCP, we must NOT write partial data if we can't handle it, 
-            // or we rely on TCP flow control (window) to stop the sender.
-            // Here we resize to what we can.
             
             if (new_cap > capacity()) {
                 resize(new_cap);

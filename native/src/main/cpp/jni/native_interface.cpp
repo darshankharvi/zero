@@ -59,7 +59,7 @@ Java_com_example_zero_network_VpnController_nativeInit(
             g_vpn_controller_instance = env->NewGlobalRef(singleton);
             g_protect_mid = env->GetMethodID(clazz, "protect", "(I)Z");
             g_get_uid_mid = env->GetMethodID(clazz, "getConnectionOwnerUid", "(ILjava/lang/String;ILjava/lang/String;I)I");
-            g_log_conn_mid = env->GetMethodID(clazz, "logConnection", "(JILjava/lang/String;Ljava/lang/String;IJJZ)V");
+            g_log_conn_mid = env->GetMethodID(clazz, "logConnection", "(JILjava/lang/String;Ljava/lang/String;IJJZLjava/lang/String;FI)V");
             LOGI("VpnController instance, protect, getUid, and logConnection methods cached");
         } else {
              LOGE("Failed to find VpnController.INSTANCE");
@@ -261,7 +261,7 @@ void update_telemetry(uint64_t rx, uint64_t tx) {
     env.get()->DeleteLocalRef(instance);
 }
 
-void log_connection(long timestamp, int uid, const char* ip, const char* protocol, int port, long sent, long received, bool blocked) {
+void log_connection(long timestamp, int uid, const char* ip, const char* protocol, int port, long sent, long received, bool blocked, const char* sni, float risk_score, int threat_level) {
     if (!gJavaVM || !g_vpn_controller_instance || !g_log_conn_mid) return;
 
     zero::jni::ScopedJniEnv env(gJavaVM);
@@ -269,11 +269,16 @@ void log_connection(long timestamp, int uid, const char* ip, const char* protoco
 
     jstring jIp = env.get()->NewStringUTF(ip);
     jstring jProto = env.get()->NewStringUTF(protocol);
+    jstring jSni = sni ? env.get()->NewStringUTF(sni) : nullptr;
 
-    env.get()->CallVoidMethod(g_vpn_controller_instance, g_log_conn_mid, (jlong)timestamp, (jint)uid, jIp, jProto, (jint)port, (jlong)sent, (jlong)received, (jboolean)blocked);
+    env.get()->CallVoidMethod(g_vpn_controller_instance, g_log_conn_mid, 
+        (jlong)timestamp, (jint)uid, jIp, jProto, (jint)port, 
+        (jlong)sent, (jlong)received, (jboolean)blocked, 
+        jSni, (jfloat)risk_score, (jint)threat_level);
 
     env.get()->DeleteLocalRef(jIp);
     env.get()->DeleteLocalRef(jProto);
+    if (jSni) env.get()->DeleteLocalRef(jSni);
 }
 
 }

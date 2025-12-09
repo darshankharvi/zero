@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::*;
     use std::ffi::CStr;
 
     #[test]
@@ -13,6 +13,7 @@ mod tests {
             payload.len(),
             out_sni.as_mut_ptr(),
             out_sni.len(),
+            std::ptr::null_mut(),
         );
         
         assert!(len > 0);
@@ -35,7 +36,7 @@ mod tests {
         ]; 
         // This test is mainly to ensure no crash on partial data
         let mut out_sni = vec![0u8; 256];
-        analyze_tcp_payload(payload.as_ptr(), payload.len(), out_sni.as_mut_ptr(), out_sni.len());
+        analyze_tcp_payload(payload.as_ptr(), payload.len(), out_sni.as_mut_ptr(), out_sni.len(), std::ptr::null_mut());
     }
     
     #[test]

@@ -5,6 +5,7 @@
 #include <vector>
 #include <mutex>
 #include <map>
+#include <array> // Added
 #include "../core/connection_worker_pool.h" // Include NativeVpnConnection definition
 
 namespace zero {
@@ -40,6 +41,10 @@ public:
 
 protected:
     TunWriteCallback tun_write_cb_;
+    uint32_t src_ip_;
+    uint16_t src_port_;
+    uint32_t dst_ip_;
+    uint16_t dst_port_;
 };
 
 class TcpConnectionManager {
@@ -73,7 +78,6 @@ private:
     
     struct TcpKeyHash {
         std::size_t operator()(const TcpKey& k) const {
-            // Simple hash combination
             return std::hash<uint32_t>{}(k.src_ip) ^ (std::hash<uint32_t>{}(k.dst_ip) << 1) ^
                    (std::hash<uint16_t>{}(k.src_port) << 2) ^ (std::hash<uint16_t>{}(k.dst_port) << 3);
         }
@@ -81,8 +85,17 @@ private:
 
     TcpKey make_key(uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port);
 
-    std::unordered_map<TcpKey, std::shared_ptr<TcpConnection>, TcpKeyHash> connections_;
-    std::mutex mutex_;
+    static constexpr size_t NUM_SHARDS = 8;
+    struct Shard {
+        std::unordered_map<TcpKey, std::shared_ptr<TcpConnection>, TcpKeyHash> connections;
+        std::mutex mutex;
+    };
+    std::array<Shard, NUM_SHARDS> shards_;
+    
+    size_t get_shard_index(const TcpKey& key) {
+        return TcpKeyHash{}(key) % NUM_SHARDS;
+    }
+
     TunWriteCallback tun_write_cb_;
 };
 

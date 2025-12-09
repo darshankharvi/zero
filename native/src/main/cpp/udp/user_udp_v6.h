@@ -1,9 +1,12 @@
 #pragma once
 
+#pragma once
+
 #include "../udp/user_udp.h"
 #include <netinet/in.h>
 #include <cstdint>
 #include <unordered_map>
+#include <atomic>
 #include "../core/connection_worker_pool.h" // Include NativeVpnConnection definition
 
 namespace zero {
@@ -49,7 +52,7 @@ private:
     int uid_ = -1;
     uint64_t bytes_sent_ = 0;
     uint64_t bytes_received_ = 0;
-    int packets_processed_ = 0;
+    std::atomic<bool> analysis_started_ = {false};
 };
 
 class UdpConnectionManagerV6 {

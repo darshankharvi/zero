@@ -1,0 +1,6 @@
+[
+    {
+        "merged": "com.zero.nativelib.native-release-25:/drawable-v23/abc_control_background_material.xml",
+        "source": "com.zero.nativelib.native-appcompat-1.7.1-12:/drawable-v23/abc_control_background_material.xml"
+    }
+]

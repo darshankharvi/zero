@@ -37,7 +37,6 @@ UdpProxyConnectionV6::UdpProxyConnectionV6(const struct in6_addr& src_ip, uint16
     : src_ip_(src_ip), src_port_(src_port), dst_ip_(dst_ip), dst_port_(dst_port), state_(State::PENDING_SETUP) {
     
     last_activity_ = get_now_ms_local();
-    packets_processed_ = 0;
     bytes_sent_ = 0;
     bytes_received_ = 0;
     uid_ = -1; // Initialize uid_
@@ -96,81 +95,87 @@ uint16_t UdpProxyConnectionV6::get_dst_port() const { return dst_port_; }
 void UdpProxyConnectionV6::on_tun_packet(const uint8_t* payload, size_t len) {
     last_activity_ = get_now_ms_local();
     bytes_sent_ += len;
-    packets_processed_++;
-    
-    char src_str[INET6_ADDRSTRLEN], dst_str[INET6_ADDRSTRLEN];
-    inet_ntop(AF_INET6, &src_ip_, src_str, sizeof(src_str));
-    inet_ntop(AF_INET6, &dst_ip_, dst_str, sizeof(dst_str));
-    LOGI("UDP Packet [IPv6]: Src=%s:%d Dst=%s:%d Len=%zu FD=%d", src_str, ntohs(src_port_), dst_str, ntohs(dst_port_), len, upstream_fd_);
-    
-    if (upstream_fd_ == -1) return;
+    send(upstream_fd_, payload, len, 0);
 
-    // OPTIMIZATION: Only inspect the first few packets (Handshake/DNS)
-    if (packets_processed_ < MAX_PACKETS_TO_INSPECT) {
-        // QUIC / HTTP3 Inspection
-        std::vector<uint8_t> data_vec(payload, payload + len); 
-        std::string quic_sni = zero::analysis::DetectionBridge::extract_quic_sni(data_vec);
-        if (!quic_sni.empty()) {
-                LOGI("QUIC Hello [IPv6]: %s", quic_sni.c_str());
-                // We pass 0 as IP for V6 logic currently as check_flow signature is IPv4 based for IP arg
-                // ideally we update check_flow to handle V6, but for now we pass domain which is key.
-                auto action = zero::core::PolicyManager::instance()->check_flow(uid_, quic_sni, 0, dst_port_);
+    // OPTIMIZATION: Check Once
+    if (!analysis_started_) {
+        analysis_started_ = true;
+        
+        auto self = std::static_pointer_cast<UdpProxyConnectionV6>(shared_from_this());
+        std::vector<uint8_t> packet_copy(payload, payload + len);
+
+        zero::core::EpollLoop::instance()->get_connection_worker_pool()->enqueue_generic([self, packet_copy]() {
+            // Worker Thread: QUIC / HTTP3 Inspection
+            std::string quic_sni = zero::analysis::DetectionBridge::extract_quic_sni(packet_copy);
+            if (!quic_sni.empty()) {
+                auto action = zero::core::PolicyManager::instance()->check_flow(self->uid_, quic_sni, 0, self->get_dst_port());
                 if (action == zero::core::Action::BLOCK) {
-                    LOGE("Blocking QUIC flow to %s", quic_sni.c_str());
+                    zero::core::EpollLoop::instance()->post([self, quic_sni]() {
+                        LOGE("Blocking QUIC flow to %s", quic_sni.c_str());
+                        self->close_connection();
+                    });
                     return;
                 }
-        }
-        
-        // Deep Packet Inspection (DNS)
-        if (dst_port_ == 53 && len > 12) { // UDP Port 53 = DNS
-            uint16_t q_count = (payload[4] << 8) | payload[5];
+            }
             
-            if (q_count == 1) {
-                // Parse Query Section to extract QNAME
-                int offset = 12;
-                std::string domain_name;
+            // Worker Thread: Deep Packet Inspection (DNS)
+            if (self->get_dst_port() == htons(53) && packet_copy.size() > 12) { // UDP Port 53 = DNS
+                uint16_t q_count = (packet_copy[4] << 8) | packet_copy[5];
                 
-                while (offset < len) {
-                    uint8_t len_label = payload[offset++];
-                    if (len_label == 0) break;
-                    if ((len_label & 0xC0) == 0xC0) { offset++; break; }
+                if (q_count == 1) {
+                    // Parse Query Section to extract QNAME
+                    size_t offset = 12;
+                    std::string domain_name;
+                    size_t len = packet_copy.size();
+                    const uint8_t* payload_ptr = packet_copy.data();
                     
-                    if (!domain_name.empty()) domain_name += ".";
-                    if (offset + len_label > len) break;
-                    
-                    domain_name.append((char*)&payload[offset], len_label);
-                    offset += len_label;
-                }
-                
-                if (!domain_name.empty()) {
-                    LOGI("DNS Query [IPv6]: %s", domain_name.c_str());
-                    auto action = zero::core::PolicyManager::instance()->check_flow(uid_, domain_name, 0, dst_port_);
-                    if (action == zero::core::Action::BLOCK) {
-                        LOGE("Blocking DNS query for: %s", domain_name.c_str());
+                    while (offset < len) {
+                        uint8_t len_label = payload_ptr[offset++];
+                        if (len_label == 0) break;
+                        if ((len_label & 0xC0) == 0xC0) { offset++; break; }
                         
-                        std::vector<uint8_t> dns_resp(payload, payload + len);
-                        if (len >= 4) {
-                            dns_resp[2] |= 0x80; // QR bit
-                            dns_resp[3] |= 0x80; // RA bit
-                            dns_resp[3] = (dns_resp[3] & 0xF0) | 0x03; // RCODE=3
-                            
-                            send_back_to_tun(dns_resp.data(), dns_resp.size());
+                        if (!domain_name.empty()) domain_name += ".";
+                        if (offset + len_label > len) break;
+                        
+                        domain_name.append((char*)&payload_ptr[offset], len_label);
+                        offset += len_label;
+                    }
+                    
+                    if (!domain_name.empty()) {
+                        auto action = zero::core::PolicyManager::instance()->check_flow(self->uid_, domain_name, 0, self->get_dst_port());
+                        if (action == zero::core::Action::BLOCK) {
+                            // DNS Response Generation needs to happen on Main Thread or be carefully managed
+                            // Since send_back_to_tun is not thread safe, we pass the decision back.
+                            zero::core::EpollLoop::instance()->post([self, domain_name, packet_copy]() {
+                                LOGE("Blocking DNS query for: %s", domain_name.c_str());
+                                
+                                std::vector<uint8_t> dns_resp = packet_copy;
+                                if (dns_resp.size() >= 4) {
+                                    dns_resp[2] |= 0x80; // QR bit
+                                    dns_resp[3] |= 0x80; // RA bit
+                                    dns_resp[3] = (dns_resp[3] & 0xF0) | 0x03; // RCODE=3
+                                    
+                                    self->send_back_to_tun(dns_resp.data(), dns_resp.size());
+                                }
+                                char dst_ip_str[INET6_ADDRSTRLEN];
+                                in6_addr dst_ip;
+                                self->get_dst_ip_v6(dst_ip);
+                                inet_ntop(AF_INET6, &dst_ip, dst_ip_str, INET6_ADDRSTRLEN);
+                                zero::jni::log_connection((long)time(nullptr) * 1000, self->uid_, dst_ip_str, "DNS", 53, self->bytes_sent_, self->bytes_received_, true);
+                            });
+                            return;
                         }
-                        char dst_ip_str[INET6_ADDRSTRLEN];
-                        inet_ntop(AF_INET6, &dst_ip_, dst_ip_str, INET6_ADDRSTRLEN);
-                        zero::jni::log_connection((long)time(nullptr) * 1000, uid_, dst_ip_str, "DNS", 53, bytes_sent_, bytes_received_, true);
-                        return;
                     }
                 }
             }
-        }
+        });
     }
 
     send(upstream_fd_, payload, len, 0);
 }
 
 void UdpProxyConnectionV6::close_connection() {
-    if (upstream_fd_ != -1 || packets_processed_ > 0) {
+    if (upstream_fd_ != -1) {
         char dst_ip_str[INET6_ADDRSTRLEN];
         inet_ntop(AF_INET6, &dst_ip_, dst_ip_str, INET6_ADDRSTRLEN);
         

@@ -6,7 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.example.zero.storage.DBManager
 
-@Database(entities = [PolicyRule::class, ThreatEvent::class, ConnectionLog::class], version = 1, exportSchema = false)
+@Database(entities = [PolicyRule::class, ThreatEvent::class, ConnectionLog::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun policyDao(): PolicyDao
     abstract fun threatDao(): ThreatDao

@@ -62,11 +62,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         
-        val btnHistory = findViewById<Button>(R.id.btn_history) 
-        btnHistory.setOnClickListener {
-            startActivity(Intent(this, ConnectionHistoryActivity::class.java))
-        }
-        
         val btnLogs = findViewById<Button>(R.id.btn_threat_logs)
         btnLogs.setOnClickListener {
             startActivity(Intent(this, ThreatLogActivity::class.java))

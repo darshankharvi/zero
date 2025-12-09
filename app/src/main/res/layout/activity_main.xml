@@ -46,28 +46,17 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:text="Settings"
-        app:layout_constraintBottom_toTopOf="@+id/btn_history"
+        app:layout_constraintBottom_toTopOf="@+id/btn_threat_logs"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/btn_stop" />
-
-    <Button
-        android:id="@+id/btn_history"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Connection History"
-        app:layout_constraintBottom_toTopOf="@+id/btn_threat_logs"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/btn_settings"
-        app:layout_constraintStart_toStartOf="parent"
-        android:layout_marginTop="16dp"/>
         
     <Button
         android:id="@+id/btn_threat_logs"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="Threat Logs"
-        app:layout_constraintTop_toBottomOf="@id/btn_history"
+        app:layout_constraintTop_toBottomOf="@id/btn_settings"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         android:layout_marginTop="16dp"/>

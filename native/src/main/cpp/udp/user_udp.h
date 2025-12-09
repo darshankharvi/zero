@@ -5,6 +5,7 @@
 #include <vector>
 #include <mutex>
 #include <unordered_map>
+#include <atomic>
 #include "../core/connection_worker_pool.h" // Include NativeVpnConnection definition
 
 namespace zero {
@@ -66,7 +67,7 @@ private:
 
     uint64_t last_activity_;
     int uid_ = 0;
-    int packets_processed_;
+    std::atomic<bool> analysis_started_ = {false};
     uint64_t bytes_sent_;
     uint64_t bytes_received_;
 

@@ -62,6 +62,7 @@ EpollLoop::EpollLoop() : epoll_fd_(-1), tun_fd_(-1), running_(false), active_con
     addFd(completion_event_fd_, EPOLLIN | EPOLLET, [&](uint32_t events) {
         if (events & EPOLLIN) {
             process_connection_completion_events();
+            process_generic_tasks(); // Handle generic tasks too
         }
     });
 
@@ -224,17 +225,32 @@ void EpollLoop::run() {
     zero::udp::UdpConnectionManager::instance()->set_tun_write_callback(write_cb);
     zero::udp::UdpConnectionManagerV6::instance()->set_tun_write_callback(write_cb);
 
+    constexpr int BATCH_SIZE = 64;
+    std::vector<std::unique_ptr<ScopedBuffer>> rx_buffers;
+    rx_buffers.reserve(BATCH_SIZE);
+    for (int i = 0; i < BATCH_SIZE; ++i) {
+        rx_buffers.push_back(std::make_unique<ScopedBuffer>());
+    }
+    
+    std::vector<uint8_t*> buf_ptrs(BATCH_SIZE);
+    for (int i = 0; i < BATCH_SIZE; ++i) {
+        buf_ptrs[i] = rx_buffers[i]->data();
+    }
+    std::vector<int> lengths(BATCH_SIZE);
+
     addFd(tun_fd_, EPOLLIN | EPOLLET, [&](uint32_t ev) {
         if (ev & EPOLLIN) {
             while (true) {
-                int n = tun.read_packet(packet_buffer.data(), BUFFER_SIZE);
-                if (n <= 0) {
-                    if (n < 0 && errno != EAGAIN) LOGE("TUN Read Error: %s", strerror(errno));
+                int count = tun.read_packets(buf_ptrs.data(), lengths.data(), BATCH_SIZE, BUFFER_SIZE);
+                if (count <= 0) {
+                    if (count < 0 && errno != EAGAIN) LOGE("TUN Read Error: %s", strerror(errno));
                     break; 
                 }
                 
-                tx_accum_ += n; 
-                process_packet(packet_buffer.data(), n);
+                for (int i = 0; i < count; ++i) {
+                    tx_accum_ += lengths[i];
+                    process_packet(buf_ptrs[i], lengths[i]);
+                }
             }
         }
         if (ev & EPOLLOUT) {
@@ -307,7 +323,7 @@ void EpollLoop::notify_connection_setup_complete(std::shared_ptr<NativeVpnConnec
     std::lock_guard<std::mutex> lock(completion_events_mutex_);
     completion_events_.push({conn, result, upstream_fd, resolved_uid});
     
-    // Signal the eventfd to wake up the epoll loop
+    // Signal the eventfd
     uint64_t one = 1;
     ssize_t res = write(completion_event_fd_, &one, sizeof(one));
     if (res != sizeof(one)) {
@@ -315,14 +331,48 @@ void EpollLoop::notify_connection_setup_complete(std::shared_ptr<NativeVpnConnec
     }
 }
 
+void EpollLoop::post(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> lock(generic_tasks_mutex_);
+        generic_tasks_.push(task);
+    }
+    // Signal eventfd to wake up loop
+    uint64_t one = 1;
+    ssize_t res = write(completion_event_fd_, &one, sizeof(one));
+    if (res != sizeof(one)) {
+        LOGE("Failed to write to completion_event_fd_ (post): %s", strerror(errno));
+    }
+}
+
+void EpollLoop::process_generic_tasks() {
+    std::queue<std::function<void()>> tasks;
+    {
+        std::lock_guard<std::mutex> lock(generic_tasks_mutex_);
+        std::swap(tasks, generic_tasks_);
+    }
+    
+    while (!tasks.empty()) {
+        auto task = tasks.front();
+        tasks.pop();
+        if (task) {
+            try {
+                task();
+            } catch (const std::exception& e) {
+                LOGE("Epoll generic task exception: %s", e.what());
+            } catch (...) {
+                LOGE("Epoll generic task unknown exception");
+            }
+        }
+    }
+}
+
 void EpollLoop::process_connection_completion_events() {
     uint64_t one;
-    ssize_t res = read(completion_event_fd_, &one, sizeof(one)); // Clear the eventfd counter
+    ssize_t res = read(completion_event_fd_, &one, sizeof(one)); 
     if (res != sizeof(one)) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
             LOGE("Failed to read from completion_event_fd_: %s", strerror(errno));
         }
-        // If EAGAIN, it just means there was nothing to read (spurious wakeup or handled elsewhere), which is fine.
     }
 
     std::queue<ConnectionCompletionEvent> local_events;
@@ -336,7 +386,6 @@ void EpollLoop::process_connection_completion_events() {
         local_events.pop();
         if (event.conn_ptr) {
             event.conn_ptr->complete_setup(event.result, event.upstream_fd, event.resolved_uid);
-            // conn_ptr might delete itself during complete_setup, so don't access after this line
         }
     }
 }
